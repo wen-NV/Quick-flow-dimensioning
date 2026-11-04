@@ -46,7 +46,7 @@ st.write("Solve flow rate from tube friction and a selectable restriction on eac
 with st.expander("How to use this app", expanded=False):
     st.markdown(
         """
-1. Set inlet/outlet pressure, temperature, and either a pure liquid or a two-liquid mixture with mole fractions (can be changed to mass fraction or volume fraction).
+1. Set inlet/outlet pressure, temperature, and either a pure fluid or a two-component mixture. For a mixture, choose mole, mass, or liquid volume fractions. Enter component 1's fraction from 0 to 1; component 2 supplies the remainder. Liquid volume fractions refer to pure liquids before mixing, at the selected temperature and mean pressure; their volumes need not remain additive after mixing. For gases, use mole or mass fractions.
 2. Build the flow path in the table from top to bottom. One row is one component.
 3. Select the component type first, then fill only the fields that are not marked `—`.
 4. The Name field is optional. You can also name each component for later tracking, or it will be named automatically with type and number.
@@ -93,25 +93,47 @@ mixture_component_options = [name for name in fluid_options if name != "air"]
 if fluid_mode == "Pure fluid":
     fluid = st.selectbox("Fluid (thermo)", fluid_options)
 else:
+    fraction_basis = st.selectbox(
+        "Mixture fraction basis",
+        ["Mole fraction", "Mass fraction", "Liquid volume fraction"],
+        key="fraction_basis",
+    )
     c1, c2, c3 = st.columns(3)
     with c1:
         component_1 = st.selectbox("Component 1", mixture_component_options, key="component_1")
     with c2:
         component_2 = st.selectbox("Component 2", mixture_component_options, index=1, key="component_2")
     with c3:
-        component_1_fraction = st.number_input("Component 1 mole fraction", min_value=0.001, max_value=0.999, value=0.5, step=0.01)
+        component_1_fraction = st.number_input(
+            f"Component 1 {fraction_basis.lower()}",
+            min_value=0.001, max_value=0.999, value=0.5, step=0.01,
+            key="component_1_fraction",
+        )
+    st.caption(f"Component 2 {fraction_basis.lower()}: {1 - component_1_fraction:.3f}")
+    if fraction_basis == "Liquid volume fraction":
+        st.caption(
+            "Use pure-liquid volumes before mixing, at the selected temperature and mean pressure. "
+            "Volumes may change on mixing. For gases, choose mole or mass fractions."
+        )
     if component_1 == component_2:
         st.error("Choose two different components for a mixture.")
         st.stop()
     if not math.isfinite(component_1_fraction) or not 0 < component_1_fraction < 1:
-        st.error("Component 1 mole fraction must be finite and between zero and one.")
+        st.error(f"Component 1 {fraction_basis.lower()} must be finite and between zero and one.")
         st.stop()
+    fractions = [component_1_fraction, 1 - component_1_fraction]
+    if fraction_basis == "Mole fraction":
+        composition = {"zs": fractions}
+    elif fraction_basis == "Mass fraction":
+        composition = {"ws": fractions}
+    else:
+        composition = {"Vfls": fractions}
     try:
         fluid = Mixture(
             IDs=[component_1, component_2],
-            zs=[component_1_fraction, 1 - component_1_fraction],
             T=temperature_k,
             P=((p_inlet_bar + p_outlet_bar) / 2) * 100_000,
+            **composition,
         )
     except (ValueError, TypeError, AttributeError, ZeroDivisionError, OverflowError) as error:
         st.error(f"Unable to determine mixture properties: {error}")

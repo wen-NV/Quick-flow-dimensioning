@@ -20,7 +20,9 @@ Enter:
 
 - **Inlet pressure** and **outlet pressure** in bar.
 - **Temperature** in °C.
-- A pure liquid, or a two-liquid mixture and the mole fraction of component 1.
+- A pure fluid, or a two-component mixture and the fraction of component 1.
+
+For a mixture, select **Mole fraction**, **Mass fraction**, or **Liquid volume fraction**. Enter component 1's fraction between 0 and 1 (for example, 0.25 means 25%); component 2's fraction is calculated as 1 minus that value. Mole fractions describe amounts in moles, mass fractions describe masses, and liquid volume fractions describe pure-liquid volumes before mixing at the selected temperature and mean pressure. Liquid volumes may change on mixing, so this is not a fraction of the final mixed volume. For gases, use mole or mass fractions. The selected basis is converted to one composition, which is retained for the inlet, mean and outlet phase checks and the flow calculation.
 
 Air is available as a standalone selection under **Pure fluid**. Its properties come from `Mixture("air", T=..., P=...)`, the predefined dry-air mixture of nitrogen, oxygen and argon, rather than `Chemical("air")`. It is excluded from the two-component mixture selectors because it already contains multiple species. The gas/compressible-flow warnings remain in effect; this change supplies air properties and does not add a compressible-flow solver.
 
