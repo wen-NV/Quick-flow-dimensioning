@@ -5,27 +5,92 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from thermo import Chemical
+from thermo import Chemical, Mixture
+
+
+def create_fluid(name: str, temperature_k: float, pressure_pa: float) -> Chemical | Mixture:
+    """Air is a predefined mixture; other names identify pure substances."""
+    if name.strip().lower() == "air":
+        return Mixture("air", T=temperature_k, P=pressure_pa)
+    return Chemical(name, T=temperature_k, P=pressure_pa)
+
+
+def bend_range_warnings(component: dict[str, Any], reynolds: float | None = None) -> list[str]:
+    """Describe endpoint approximations without preventing calculation."""
+    if component.get("type") != "Bend tube":
+        return []
+    diameter = component.get("id_m", 0)
+    radius = component.get("bend_radius_m", 0)
+    if not all(math.isfinite(value) and value > 0 for value in (diameter, radius)):
+        return []  # Invalid geometry is handled by input validation.
+
+    name = component.get("name")
+    name = name.strip() if isinstance(name, str) and name.strip() else "Bend tube"
+    warnings = []
+    ratio = radius / diameter
+    if ratio < 2.26 or ratio > 11.71:
+        reference_ratio = 2.26 if ratio < 2.26 else 11.71
+        warnings.append(
+            f"{name}: r/D = {ratio:.4g} is outside the tabulated range 2.26–11.71. "
+            f"The bend coefficient uses the r/D = {reference_ratio:g} curve; "
+            "the result is an approximation."
+        )
+    if reynolds is not None and math.isfinite(reynolds) and (reynolds < 10 or reynolds > 100000):
+        reference_re = 10 if reynolds < 10 else 100000
+        warnings.append(
+            f"{name}: solved Re = {reynolds:.6g} is outside the tabulated range 10–100000. "
+            f"The bend coefficient uses its Re = {reference_re:g} endpoint value; "
+            "the result is an approximation."
+        )
+    return warnings
+
+
+def check_fluid_phase(
+    fluid: str | Mixture, temperature_k: float, pressure_pa: float,
+) -> tuple[str | None, str | None]:
+    """Return (phase, error) at one condition without changing the input fluid."""
+    try:
+        if not math.isfinite(temperature_k) or temperature_k <= 0:
+            raise ValueError("Temperature must be finite and above 0 K (-273.15°C).")
+        if not math.isfinite(pressure_pa) or pressure_pa <= 0:
+            raise ValueError("Absolute pressure must be finite and positive.")
+        if isinstance(fluid, str):
+            sample = create_fluid(fluid, temperature_k, pressure_pa)
+        else:
+            sample = Mixture(IDs=fluid.IDs, zs=fluid.zs, T=temperature_k, P=pressure_pa)
+        return sample.phase, None
+    except (ValueError, TypeError, AttributeError, ZeroDivisionError, OverflowError) as error:
+        return None, str(error)
 
 
 def solve_detailed_flow(
     *, pressure_inlet_pa: float, pressure_outlet_pa: float, temperature_k: float,
-    fluid: str | Chemical, path_components: list[dict[str, Any]], functions: Any,
+    fluid: str | Chemical | Mixture, path_components: list[dict[str, Any]], functions: Any,
 ) -> dict[str, Any]:
-    """Solve an ordered path of straight tubes and separate restrictions.
+    """Solve an ordered path, counting each adjacent bore transition once.
 
-    A restriction (barb or orifice) sits between tube components. Its own ID
-    is checked against both the preceding and following tube IDs.
+    Interface losses are assigned to the downstream component's result row.
+    Unknown optional valve bores do not imply a transition across the valve.
+    Outlet pressure is in a large receiving volume. One discharge loss is
+    assigned to the final row; a final valve must have an explicit outlet ID.
     """
     pressure_drop_pa = pressure_inlet_pa - pressure_outlet_pa
     if not all(math.isfinite(value) for value in (pressure_inlet_pa, pressure_outlet_pa, pressure_drop_pa)):
         raise ValueError("Inlet and outlet pressures must be finite.")
+    if pressure_inlet_pa <= 0 or pressure_outlet_pa <= 0:
+        raise ValueError("Inlet and outlet absolute pressures must be greater than zero.")
     if pressure_drop_pa <= 0:
         raise ValueError("Inlet pressure must be greater than outlet pressure.")
+    if not math.isfinite(temperature_k) or temperature_k <= 0:
+        raise ValueError("Temperature must be finite and above 0 K (-273.15°C).")
     if not path_components:
         raise ValueError("Add at least one path component.")
 
-    chemical = Chemical(fluid, T=temperature_k, P=(pressure_inlet_pa + pressure_outlet_pa) / 2) if isinstance(fluid, str) else fluid
+    if isinstance(fluid, str):
+        mean_pressure = (pressure_inlet_pa + pressure_outlet_pa) / 2
+        chemical = create_fluid(fluid, temperature_k, mean_pressure)
+    else:
+        chemical = fluid
     rho, mu = chemical.rho, chemical.mu
     if not rho or not mu or not math.isfinite(rho) or not math.isfinite(mu) or rho <= 0 or mu <= 0:
         raise ValueError(f"Thermo could not determine density or viscosity for {fluid!r}.")
@@ -77,11 +142,69 @@ def solve_detailed_flow(
             # Cv/Kv describes valve loss; its optional inlet bore may be unknown.
         return None
 
-    def transition_zeta(from_id: float, to_id: float, reynolds: float) -> float:
-        """Loss coefficient for a contraction or expansion between two bores."""
-        if to_id <= from_id:
-            return functions.get_zeta_in(to_id, from_id, Re=max(reynolds, 1))
-        return functions.OutletDrag_coefficient(from_id, to_id)
+    def component_bore(component: dict[str, Any], side: str) -> float | None:
+        """Return the actual bore at one end; never look past a component."""
+        value = (component["id_m"] if component["type"] in tube_types
+                 else component.get(f"{side}_id_m"))
+        if value is None:
+            return None
+        diameter = float(value)
+        if not math.isfinite(diameter) or diameter <= 0:
+            raise ValueError("Connection IDs must be finite and positive.")
+        return diameter
+
+
+    interfaces = [
+        (component_bore(upstream, "outlet"), component_bore(downstream, "inlet"))
+        for upstream, downstream in zip(path_components, path_components[1:])
+    ]
+
+    """
+    interfaces = []
+
+    for upstream, downstream in zip(path_components, path_components[1:]):
+        outlet_id = component_bore(upstream, "outlet")
+        inlet_id = component_bore(downstream, "inlet")
+
+        interfaces.append((outlet_id, inlet_id))
+    """
+
+    def interface_loss(flow: float, from_id: float | None, to_id: float | None) -> float:
+        """Abrupt transition loss, referenced to velocity in the smaller bore."""
+        if from_id is None or to_id is None or from_id == to_id:
+            return 0.0
+        diameter = min(from_id, to_id)
+        velocity = flow / (math.pi * diameter**2 / 4)
+        reynolds = functions.reynolds_number(flow, diameter, rho, mu)
+        if to_id < from_id:
+            if reynolds <= 2000:
+                zeta = functions.get_zeta_in(to_id, from_id, regime="laminar")
+            elif reynolds >= 4000:
+                zeta = functions.get_zeta_in(
+                    to_id, from_id, regime="turbulent", Re=reynolds,
+                )
+            else:
+                # The source chart has no transition-region curve. Approximate
+                # it by connecting PRESSURE LOSSES at Re = 2000 and Re = 4000.
+                laminar_zeta = functions.get_zeta_in(to_id, from_id, regime="laminar")
+                turbulent_zeta = functions.get_zeta_in(
+                    to_id, from_id, regime="turbulent", Re=4000,
+                )
+                if not all(math.isfinite(value) and value >= 0
+                           for value in (laminar_zeta, turbulent_zeta)):
+                    raise ValueError("Interface loss coefficient must be finite and non-negative.")
+
+                velocity_2000 = 2000 * mu / (rho * diameter)
+                velocity_4000 = 4000 * mu / (rho * diameter)
+                loss_2000 = laminar_zeta * rho * velocity_2000**2 / 2
+                loss_4000 = turbulent_zeta * rho * velocity_4000**2 / 2
+                weight = (reynolds - 2000) / (4000 - 2000)
+                return (1 - weight) * loss_2000 + weight * loss_4000
+        else:
+            zeta = functions.OutletDrag_coefficient(from_id, to_id)
+        if not math.isfinite(zeta) or zeta < 0:
+            raise ValueError("Interface loss coefficient must be finite and non-negative.")
+        return zeta * rho * velocity**2 / 2
 
     def losses(flow: float) -> tuple[float, list[dict[str, float]]]:
         total = 0.0
@@ -92,58 +215,77 @@ def solve_detailed_flow(
             raw_name = component.get("name")
             name = raw_name.strip() if isinstance(raw_name, str) else ""
             name = name or f"{kind} {index}"
-            count = max(int(component.get("count", 1)), 1)
+            count = component.get("count", 1)
+            if count != 1:
+                raise ValueError(
+                    f"{name}: each row must represent one component. "
+                    "Add separate rows for repeated components."
+                )
             loss, reynolds = 0.0, 0.0
 
             if kind == "Straight tube":
                 diameter = float(component["id_m"])
                 length = float(component["length_m"])
-                if diameter <= 0 or length < 0:
-                    raise ValueError("Straight tube ID must be positive and length cannot be negative.")
+                if not math.isfinite(diameter) or diameter <= 0:
+                    raise ValueError("Straight tube ID must be finite and positive.")
+                if not math.isfinite(length) or length < 0:
+                    raise ValueError("Straight tube length must be finite and non-negative.")
                 reynolds = functions.reynolds_number(flow, diameter, rho, mu)
                 loss = functions.tube_loss (flow,rho, mu,  diameter, length)
 
             elif kind == "Bend tube":
                 diameter = float(component["id_m"])
-                if diameter <= 0:
-                    raise ValueError("Bend ID must be positive.")
+                length = float(component.get("length_m", 0))
+                if not math.isfinite(diameter) or diameter <= 0:
+                    raise ValueError("Bend ID must be finite and positive.")
+                if not math.isfinite(length) or length <= 0:
+                    raise ValueError("Bend total tube length must be finite and positive.")
                 velocity = flow / (math.pi * diameter**2 / 4)
                 reynolds = functions.reynolds_number(flow, diameter, rho, mu)
                 radius = float(component.get("bend_radius_m", 0))
                 angle = float(component.get("bend_angle_deg", 90))
+                if not all(math.isfinite(value) and value > 0 for value in (radius, angle)):
+                    raise ValueError("Bend radius and angle must be finite and positive.")
                 ratio = radius / diameter
                 arc_length = radius * math.radians(angle)
+                if length < arc_length and not math.isclose(length, arc_length, rel_tol=1e-9, abs_tol=1e-12):
+                    raise ValueError(
+                        f"{name}: total tube length must include the bend arc "
+                        f"and be at least {arc_length * 1000:.6g} mm."
+                    )
                 friction = functions.friction_factor(max(reynolds, 1e-12))
-                loss = count * (
-                    friction * arc_length / diameter + bend_zeta(reynolds, ratio, angle) # need to be check for how many bends, the ratio will change, according to VDI Heat Atlas
+                loss = (
+                    friction * length / diameter + bend_zeta(reynolds, ratio, angle)
                 ) * rho * velocity**2 / 2
 
             elif kind in {"Barb", "Orifice", "LBarb", "Compression fitting"}:
                 inlet_id = float(component["inlet_id_m"])
                 outlet_id = float(component["outlet_id_m"])
                 length = float(component.get("restrictor_length_m", 0))
-                if inlet_id <= 0 or outlet_id <= 0 or length < 0:
+                if (not all(math.isfinite(value) for value in (inlet_id, outlet_id, length))
+                        or inlet_id <= 0 or outlet_id <= 0 or length < 0):
                     raise ValueError(f"{kind} inlet ID, outlet ID, and length must be valid.")
+
+                # Approximate the whole fitting as one average-diameter bore.
                 mean_id = (inlet_id + outlet_id) / 2
-                reynolds = functions.reynolds_number(flow, mean_id, rho, mu)
-                upstream_id = upstream_connection_id(index - 1) or inlet_id
-                downstream_id = downstream_connection_id(index - 1)
                 velocity = flow / (math.pi * mean_id**2 / 4)
-                zeta = transition_zeta(upstream_id, inlet_id, reynolds)
-                zeta += functions.friction_factor(max(reynolds, 1e-12)) * length / mean_id
-                if downstream_id is not None:
-                    zeta += transition_zeta(outlet_id, downstream_id, reynolds)
-                elif index == len(path_components):
-                    # Final restrictor discharges into a large outlet volume.
-                    zeta += 1.0
+                reynolds = functions.reynolds_number(flow, mean_id, rho, mu)
+                friction = functions.friction_factor(max(reynolds, 1e-12))
+                friction_loss = friction * length / mean_id * rho * velocity**2 / 2
+
+                bend_loss = 0.0
                 if kind == "LBarb":
-                    zeta += 1.15
-                loss = zeta * rho * velocity**2 / 2
+                    bend_loss = 1.15 * rho * velocity**2 / 2
+
+                loss = friction_loss + bend_loss
 
             elif kind in {"Valve Cv", "Valve Kv"}:
                 coefficient = float(component["valve_coefficient"])
-                if coefficient <= 0:
-                    raise ValueError("Valve Cv/Kv must be greater than zero.")
+                if not math.isfinite(coefficient) or coefficient <= 0:
+                    raise ValueError("Valve Cv/Kv must be finite and greater than zero.")
+                # Validate supplied bores even for a valve with no neighbors.
+                component_bore(component, "inlet")
+                component_bore(component, "outlet")
                 
 
                 reference_id = (component.get("inlet_id_m")
@@ -156,11 +298,29 @@ def solve_detailed_flow(
                     reynolds = functions.reynolds_number(flow, reference_id, rho, mu)
                 specific_gravity = rho / 997.0
                 if kind == "Valve Cv":
-                    loss = count * specific_gravity * (flow * 15_850.323 / coefficient) ** 2 * 6_894.757
+                    loss = specific_gravity * (flow * 15_850.323 / coefficient) ** 2 * 6_894.757
                 else:
-                    loss = count * specific_gravity * (flow * 3600 / coefficient) ** 2 * 100_000
+                    loss = specific_gravity * (flow * 3600 / coefficient) ** 2 * 100_000
             else:
                 raise ValueError(f"Unknown component type: {kind}")
+
+            if index > 1:
+                # Each physical boundary belongs to exactly one row, regardless
+                # of whether the adjacent components are tubes, fittings or valves.
+                loss += interface_loss(flow, *interfaces[index - 2])
+
+            if index == len(path_components):
+                # Every path discharges into a large volume, regardless of
+                # whether its final component is a tube, fitting or valve.
+                final_outlet_id = component_bore(component, "outlet")
+                if final_outlet_id is None:
+                    raise ValueError(
+                        "Enter the final valve's outlet ID to calculate discharge loss."
+                    )
+                outlet_area = math.pi * final_outlet_id**2 / 4
+                outlet_velocity = flow / outlet_area
+                outlet_loss = rho * outlet_velocity**2 / 2
+                loss += outlet_loss
 
             if not math.isfinite(loss) or loss < 0:
                 raise ValueError(f"{name}: calculated pressure loss must be finite and non-negative.")
@@ -183,18 +343,20 @@ def solve_detailed_flow(
             "Unable to bracket a flow solution within the search limit "
             f"({max_flow_m3_s:g} m³/s). Check path resistance and pressure inputs."
         )
-    for _ in range(80):
-        midpoint = (lower + upper) / 2
-        if losses(midpoint)[0] < pressure_drop_pa:
-            lower = midpoint
-        else:
-            upper = midpoint
-    flow = (lower + upper) / 2
-    total, breakdown = losses(flow)
-    # A narrow flow interval alone does not guarantee pressure balance, e.g.
-    # when a friction correlation has a discontinuity at a regime boundary.
-    residual_pa = pressure_drop_pa - total
+    # Stop on pressure balance, not just a narrow flow interval: friction
+    # correlations can have discontinuities at flow-regime boundaries.
     tolerance_pa = max(1e-6, pressure_drop_pa * 1e-6)
+    for _ in range(80):
+        flow = (lower + upper) / 2
+        total, breakdown = losses(flow)
+        residual_pa = pressure_drop_pa - total
+        if abs(residual_pa) <= tolerance_pa:
+            break
+        if total < pressure_drop_pa:
+            lower = flow
+        else:
+            upper = flow
+    # Reuse the last evaluation for validation and the returned breakdown.
     if abs(residual_pa) > tolerance_pa:
         raise ValueError(
             "Unable to converge to pressure balance: "
@@ -204,7 +366,12 @@ def solve_detailed_flow(
             f"(tolerance {tolerance_pa:.6g} Pa). "
             "Check component inputs and flow-regime correlations."
         )
+    # Assess Re only at the accepted solution, never during trial evaluations.
+    warnings = []
+    for component, row in zip(path_components, breakdown):
+        warnings.extend(bend_range_warnings(component, row["Re"]))
     return {
         "flow_m3_s": flow, "flow_l_min": flow * 60_000, "total_loss_pa": total,
         "density_kg_m3": rho, "viscosity_pa_s": mu, "breakdown": breakdown,
+        "warnings": warnings,
     }

@@ -1,11 +1,12 @@
 import sys
 import importlib
+import math
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
-from thermo import Chemical, Mixture
+from thermo import Mixture
 
 import detailed_flow
 
@@ -55,7 +56,13 @@ with st.expander("How to use this app", expanded=False):
 
     **Path rule:** Fittings and valves may connect directly in series. For a fitting-to-fitting interface, the calculation uses the previous component's outlet ID and the next component's inlet ID. A final fitting may discharge directly to the outlet.
 
-All path-table dimensions are in **mm**. This model is for liquids and gas in low pressure differences, not compressible gas flow for now.
+**Outlet pressure:** Enter the pressure in the large receiving volume after discharge, not the pressure inside the final tube or fitting. The calculation adds one discharge loss (K = 1), using the final outlet velocity, and includes it in the final component's result row. This applies to every component type. If the final component is a valve, you must enter its **Restrictor outlet ID (mm)**. Adding a zero-length tube with the same ID does not change the total loss.
+
+**Bend-data limits:** The tabulated bend coefficients cover r/D = 2.26–11.71 and Re = 10–100000. Outside these ranges, the nearest endpoint is used and a warning is displayed. Geometry warnings appear before calculation; Reynolds-number warnings use the final solved flow. Calculation remains available. These limits apply to the bend coefficient, not to the dimensions used for tube friction.
+
+**Air:** Select Air under Pure fluid to use the predefined dry-air mixture of nitrogen, oxygen and argon. Air is not available as a component in the two-component mixture selector. Gas and compressible-flow warnings still apply.
+
+All path-table dimensions are in **mm**. For a bend tube, **Tube length** is the total centreline length, including the curved section. **Bend radius** is measured to the centreline; the bend angle is fixed at 90°. The total length must be at least π × radius / 2. This model is for liquids and gas in low pressure differences, not compressible gas flow for now.
         """
     )
 
@@ -64,40 +71,110 @@ c1, c2, c3, c4 = st.columns(4)
 with c1:
     p_inlet_bar = st.number_input("Inlet absolute pressure (bar(a))", min_value=0.001, value=1.8, step=0.1)
 with c2:
-    p_outlet_bar = st.number_input("Outlet absolute pressure (bar(a))", min_value=0.001, value=1.0, step=0.1)
+    p_outlet_bar = st.number_input(
+        "Outlet absolute pressure (bar(a))", min_value=0.001, value=1.0, step=0.1,
+        help="Pressure in the large receiving volume after the final component discharges.",
+    )
 with c3:
     fluid_mode = st.selectbox("Fluid type", ["Pure fluid", "Two-component mixture"])
 with c4:
     temperature_c = st.number_input("Temperature (°C)", value=25.0, step=1.0)
 
+temperature_k = temperature_c + 273.15
+if not math.isfinite(temperature_k) or temperature_k <= 0:
+    st.error("Temperature must be finite and above -273.15°C.")
+    st.stop()
+if not all(math.isfinite(value) and value > 0 for value in (p_inlet_bar, p_outlet_bar)):
+    st.error("Inlet and outlet absolute pressures must be finite and greater than zero.")
+    st.stop()
+
 fluid_options = ["water", "acetone", "ethanol", "methanol", "toluene", "MTBE", "air", "nitrogen", "hydrogen"]
+mixture_component_options = [name for name in fluid_options if name != "air"]
 if fluid_mode == "Pure fluid":
     fluid = st.selectbox("Fluid (thermo)", fluid_options)
 else:
     c1, c2, c3 = st.columns(3)
     with c1:
-        component_1 = st.selectbox("Component 1", fluid_options, key="component_1")
+        component_1 = st.selectbox("Component 1", mixture_component_options, key="component_1")
     with c2:
-        component_2 = st.selectbox("Component 2", fluid_options, index=1, key="component_2")
+        component_2 = st.selectbox("Component 2", mixture_component_options, index=1, key="component_2")
     with c3:
         component_1_fraction = st.number_input("Component 1 mole fraction", min_value=0.001, max_value=0.999, value=0.5, step=0.01)
     if component_1 == component_2:
         st.error("Choose two different components for a mixture.")
         st.stop()
-    fluid = Mixture(
-        IDs=[component_1, component_2],
-        zs=[component_1_fraction, 1 - component_1_fraction],
-        T=temperature_c + 273.15,
-        P=((p_inlet_bar + p_outlet_bar) / 2) * 100_000,
-    )
+    if not math.isfinite(component_1_fraction) or not 0 < component_1_fraction < 1:
+        st.error("Component 1 mole fraction must be finite and between zero and one.")
+        st.stop()
+    try:
+        fluid = Mixture(
+            IDs=[component_1, component_2],
+            zs=[component_1_fraction, 1 - component_1_fraction],
+            T=temperature_k,
+            P=((p_inlet_bar + p_outlet_bar) / 2) * 100_000,
+        )
+    except (ValueError, TypeError, AttributeError, ZeroDivisionError, OverflowError) as error:
+        st.error(f"Unable to determine mixture properties: {error}")
+        st.stop()
 st.caption("Density and viscosity come from thermo at the selected temperature and mean pressure of inlet and outlet.")
 
+phase_names = {
+    "l": "Liquid", "g": "Gas", "s": "Solid",
+    "l/g": "Liquid + gas", "s/l": "Solid + liquid",
+    "s/g": "Solid + gas", "s/l/g": "Solid + liquid + gas",
+}
+phase_conditions = [
+    ("Inlet", p_inlet_bar),
+    ("Mean", (p_inlet_bar + p_outlet_bar) / 2),
+    ("Outlet", p_outlet_bar),
+]
+phase_rows = []
+phase_errors = []
+gas_detected = False
+non_liquid_detected = False
+for location, pressure_bar in phase_conditions:
+    phase, error = detailed_flow.check_fluid_phase(
+        fluid, temperature_c + 273.15, pressure_bar * 100_000,
+    )
+    phase_rows.append({
+        "Location": location,
+        "Pressure (bar(a))": pressure_bar,
+        "Temperature (°C)": temperature_c,
+        "Detected phase": phase_names.get(phase, "Unknown"),
+    })
+    if phase and "g" in phase.split("/"):
+        gas_detected = True
+    if phase != "l":
+        non_liquid_detected = True
+    if error:
+        phase_errors.append(f"{location}: {error}")
+
+st.subheader("Fluid phase check")
+st.dataframe(pd.DataFrame(phase_rows), hide_index=True, width="stretch")
+if gas_detected:
+    st.warning(
+        "Gas or a gas-containing phase is detected at the selected temperature and one or more pressures. "
+        "Compressible gas flow requires a compressible-flow model; liquid–gas flow requires a two-phase model. "
+        "The current constant-density result may be unreliable. Calculation remains available."
+    )
+elif non_liquid_detected:
+    st.warning(
+        "A solid, mixed or unknown phase was detected. The current liquid-flow model may not apply. "
+        "Calculation remains available."
+    )
+if phase_errors:
+    st.warning("Unable to determine some fluid phases: " + " ".join(phase_errors))
+st.caption(
+    "Phase checks use the same selected temperature at inlet, mean and outlet pressure. "
+    "They do not rule out local cavitation or flashing inside a restriction."
+)
+
 gas_fluids = {"air", "nitrogen", "hydrogen"}
-if fluid_mode == "Pure fluid" and fluid.lower() in gas_fluids:
-    gas = Chemical(
+if fluid_mode == "Pure fluid" and fluid.lower() in gas_fluids and gas_detected:
+    gas = detailed_flow.create_fluid(
         fluid,
-        T=temperature_c + 273.15,
-        P=((p_inlet_bar + p_outlet_bar) / 2) * 100_000,
+        temperature_k=temperature_k,
+        pressure_pa=((p_inlet_bar + p_outlet_bar) / 2) * 100_000,
     )
     gamma = gas.isentropic_exponent or 1.4
     critical_ratio = (2 / (gamma + 1)) ** (gamma / (gamma - 1))
@@ -127,7 +204,7 @@ component_types = [
 default_path = pd.DataFrame([
     {"Name": "Feed tube", "Type": "Straight tube", "Tube ID (mm)": "4.0", "Tube length (mm)": "25.0", "Restrictor inlet ID (mm)": "—", "Restrictor outlet ID (mm)": "—", "Restrictor length (mm)": "—", "Valve Cv/Kv": "—", "Bend radius (mm)": "—", "Move": ""},
     {"Name": "Barb", "Type": "Barb", "Tube ID (mm)": "—", "Tube length (mm)": "—", "Restrictor inlet ID (mm)": "2.4", "Restrictor outlet ID (mm)": "2.4", "Restrictor length (mm)": "34.0", "Valve Cv/Kv": "—", "Bend radius (mm)": "—", "Move": ""},
-    {"Name": "Bend", "Type": "Bend tube", "Tube ID (mm)": "3.175", "Tube length (mm)": "40.0", "Restrictor inlet ID (mm)": "—", "Restrictor outlet ID (mm)": "—", "Restrictor length (mm)": "—", "Valve Cv/Kv": "—", "Bend radius (mm)": "50.0", "Move": ""},
+    {"Name": "Bend", "Type": "Bend tube", "Tube ID (mm)": "3.175", "Tube length (mm)": "80.0", "Restrictor inlet ID (mm)": "—", "Restrictor outlet ID (mm)": "—", "Restrictor length (mm)": "—", "Valve Cv/Kv": "—", "Bend radius (mm)": "50.0", "Move": ""},
     {"Name": "Outlet tube", "Type": "Straight tube", "Tube ID (mm)": "4.0", "Tube length (mm)": "25.0", "Restrictor inlet ID (mm)": "—", "Restrictor outlet ID (mm)": "—", "Restrictor length (mm)": "—", "Valve Cv/Kv": "—", "Bend radius (mm)": "—", "Move": ""},
 ])
 if "path_table" not in st.session_state:
@@ -165,13 +242,14 @@ def normalize_path(table):
             if column not in type_fields[kind]:
                 normalized.at[index, column] = "—"
             else:
-                value = str(normalized.at[index, column]).strip()
+                cell = normalized.at[index, column]
+                value = "" if pd.isna(cell) else str(cell).strip()
                 is_valve_bore = kind in {"Valve Cv", "Valve Kv"} and column in {
                     "Restrictor inlet ID (mm)", "Restrictor outlet ID (mm)"
                 }
-                if is_valve_bore and value in {"", "—", "-", "None", "nan", "optional"}:
+                if is_valve_bore and value in {"", "—", "-", "None", "optional"}:
                     normalized.at[index, column] = "optional"
-                elif value in {"—", "-", "None", "nan", "optional"}:
+                elif value in {"—", "-", "None", "optional"}:
                     normalized.at[index, column] = ""
     return normalized
 
@@ -182,15 +260,22 @@ def sync_path_table(editor_key):
     for row_index, values in changes.get("edited_rows", {}).items():
         for column, value in values.items():
             updated.at[row_index, column] = value
-    for row_index, values in changes.get("edited_rows", {}).items():
+
+    # Editor row numbers refer to the original table. Keep those index labels
+    # until all deletions and moves are finished so each action finds its row.
+    updated = updated.drop(index=changes.get("deleted_rows", []))
+    for row_index, values in sorted(changes.get("edited_rows", {}).items()):
+        if row_index not in updated.index:
+            continue  # A deleted row cannot also be moved.
         direction = values.get("Move")
-        target_index = row_index - 1 if direction == "↑" else row_index + 1 if direction == "↓" else row_index
-        if direction in {"↑", "↓"} and 0 <= target_index < len(updated):
-            order = list(range(len(updated)))
-            order[row_index], order[target_index] = order[target_index], order[row_index]
-            updated = updated.iloc[order].reset_index(drop=True)
-    for row_index in sorted(changes.get("deleted_rows", []), reverse=True):
-        updated = updated.drop(updated.index[row_index])
+        if direction not in {"↑", "↓"}:
+            continue
+        order = list(updated.index)
+        current_position = order.index(row_index)
+        target_position = current_position - 1 if direction == "↑" else current_position + 1
+        if 0 <= target_position < len(order):
+            order[current_position], order[target_position] = order[target_position], order[current_position]
+            updated = updated.loc[order]
     added_rows = changes.get("added_rows", [])
     if added_rows:
         updated = pd.concat([updated, pd.DataFrame(added_rows)], ignore_index=True)
@@ -201,6 +286,7 @@ def sync_path_table(editor_key):
         updated.insert(0, "Order", range(1, len(updated) + 1))
     else:
         updated["Order"] = range(1, len(updated) + 1)
+    # Reset positions only after all actions have used the original row labels.
     st.session_state.path_table = normalize_path(updated).reset_index(drop=True)
     st.session_state.path_editor_revision += 1
 
@@ -218,43 +304,66 @@ path = st.data_editor(
         "Name": st.column_config.TextColumn(),
         "Type": st.column_config.SelectboxColumn(options=component_types, required=True),
         "Tube ID (mm)": st.column_config.TextColumn(),
-        "Tube length (mm)": st.column_config.TextColumn(),
+        "Tube length (mm)": st.column_config.TextColumn(
+            help="Total tube centreline length, including the curved section for a bend tube."
+        ),
         "Restrictor inlet ID (mm)": st.column_config.TextColumn(),
         "Restrictor outlet ID (mm)": st.column_config.TextColumn(),
         "Restrictor length (mm)": st.column_config.TextColumn(),
         "Valve Cv/Kv": st.column_config.TextColumn(),
-        "Bend radius (mm)": st.column_config.TextColumn(),
+        "Bend radius (mm)": st.column_config.TextColumn(help="Radius measured to the tube centreline; bend angle is 90°."),
         "Move": st.column_config.SelectboxColumn(options=["", "↑", "↓"], width="small"),
     },
 )
 st.caption("Use Move ↑ or ↓ to reorder a row. Fields not used by the selected component type reset to —.")
+st.caption(
+    "Each adjacent diameter change is counted once and included in the downstream component's loss. "
+    "Enter optional valve inlet/outlet IDs to include transitions at those valve ports; "
+    "transitions at unknown valve bores are omitted."
+)
+st.caption(
+    "Fitting friction and LBarb bend loss use the average of inlet and outlet IDs. "
+    "No additional internal diameter-change loss is assumed. "
+    "Every path discharges into a large receiving volume. Discharge loss is added once to the final row, "
+    "using its outlet velocity. A final valve requires an outlet ID."
+)
 
 
 validation_errors = []
 
-def required_number(row, column):
+def required_number(row, column, allow_zero=False):
     value = str(row[column]).strip()
     if value in {"", "-", "—"}:
         validation_errors.append(f"{row['Name']}: enter a value for {column}.")
         return 0.0
     try:
-        return float(value)
+        number = float(value)
     except ValueError:
         validation_errors.append(f"{row['Name']}: {column} must be a number.")
         return 0.0
+    if not math.isfinite(number):
+        validation_errors.append(f"{row['Name']}: {column} must be a finite number.")
+        return 0.0
+    if number < 0 or (number == 0 and not allow_zero):
+        rule = "zero or greater" if allow_zero else "greater than zero"
+        validation_errors.append(f"{row['Name']}: {column} must be {rule}.")
+        return 0.0
+    return number
 
 def optional_number(row, column):
     """Return an optional valve-bore value in mm, or None when left optional."""
+    if pd.isna(row[column]):
+        return None
     value = str(row[column]).strip()
-    if value.lower() in {"", "-", "—", "optional", "none", "nan"}:
+    if value.lower() in {"", "-", "—", "optional", "none"}:
         return None
     try:
         number = float(value)
     except ValueError:
         validation_errors.append(f"{row['Name']}: {column} must be a number or optional.")
         return None
-    if number <= 0:
-        validation_errors.append(f"{row['Name']}: {column} must be greater than zero when provided.")
+    if not math.isfinite(number) or number <= 0:
+        validation_errors.append(f"{row['Name']}: {column} must be finite and greater than zero when provided.")
         return None
     return number
 
@@ -264,13 +373,15 @@ for _, row in path.iterrows():
     component = {"name": row["Name"], "type": kind, "count": 1, "bend_angle_deg": 90.0}
     if kind in {"Straight tube", "Bend tube"}:
         component["id_m"] = required_number(row, "Tube ID (mm)") / 1000
-        component["length_m"] = required_number(row, "Tube length (mm)") / 1000
+        component["length_m"] = required_number(
+            row, "Tube length (mm)", allow_zero=(kind == "Straight tube"),
+        ) / 1000
         if kind == "Bend tube":
             component["bend_radius_m"] = required_number(row, "Bend radius (mm)") / 1000
     elif kind in {"Barb", "Orifice", "LBarb", "Compression fitting"}:
         component["inlet_id_m"] = required_number(row, "Restrictor inlet ID (mm)") / 1000
         component["outlet_id_m"] = required_number(row, "Restrictor outlet ID (mm)") / 1000
-        component["restrictor_length_m"] = required_number(row, "Restrictor length (mm)") / 1000
+        component["restrictor_length_m"] = required_number(row, "Restrictor length (mm)", allow_zero=True) / 1000
     else:
         component["valve_coefficient"] = required_number(row, "Valve Cv/Kv")
         inlet_id = optional_number(row, "Restrictor inlet ID (mm)")
@@ -280,6 +391,16 @@ for _, row in path.iterrows():
         if outlet_id is not None:
             component["outlet_id_m"] = outlet_id / 1000
     components.append(component)
+
+if components and components[-1]["type"] in {"Valve Cv", "Valve Kv"}:
+    if components[-1].get("outlet_id_m") is None:
+        validation_errors.append("Enter the final valve's outlet ID to calculate discharge loss.")
+
+bend_geometry_warnings = []
+for component in components:
+    bend_geometry_warnings.extend(detailed_flow.bend_range_warnings(component))
+for warning in bend_geometry_warnings:
+    st.warning(warning)
 
 pressure_drop_pa = (p_inlet_bar - p_outlet_bar) * 100_000
 calculate_clicked = st.button("Calculate flow", type="primary")
@@ -292,11 +413,15 @@ elif calculate_clicked:
         result = detailed_flow.solve_detailed_flow(
             pressure_inlet_pa=p_inlet_bar * 100_000,
             pressure_outlet_pa=p_outlet_bar * 100_000,
-            temperature_k=temperature_c + 273.15,
+            temperature_k=temperature_k,
             fluid=fluid,
             path_components=components,
             functions=process_functions,
         )
+
+        for warning in result["warnings"]:
+            if warning not in bend_geometry_warnings:
+                st.warning(warning)
 
         st.header("3. Results")
         m1, m2, m3, m4, m5 = st.columns(5)
@@ -306,20 +431,26 @@ elif calculate_clicked:
         m4.metric("Density", f"{result['density_kg_m3']:.1f} kg/m³")
         m5.metric("Viscosity", f"{result['viscosity_pa_s'] * 1000:.3f} mPa·s")
         breakdown = pd.DataFrame(result["breakdown"])
-        # Format as display text so all result-table values align consistently.
-        breakdown["ΔP (bar)"] = (breakdown["ΔP (Pa)"] / 100_000).map(lambda value: f"{value:.4f}")
-        breakdown["Reynolds number"] = breakdown["Re"].map(lambda value: f"{value:,.0f}")
+        # Keep numeric pressure losses for plotting; format only the table copy.
+        breakdown["ΔP (bar)"] = breakdown["ΔP (Pa)"] / 100_000
+        display_breakdown = breakdown.copy()
+        display_breakdown["ΔP (bar)"] = display_breakdown["ΔP (bar)"].map(lambda value: f"{value:.4f}")
+        display_breakdown["Reynolds number"] = display_breakdown["Re"].map(lambda value: f"{value:,.0f}")
         st.subheader("Pressure-loss breakdown")
         st.dataframe(
-            breakdown[["Component", "Type", "ΔP (bar)", "Reynolds number"]],
+            display_breakdown[["Component", "Type", "ΔP (bar)", "Reynolds number"]],
             width="stretch",
             hide_index=True,
         )
         fig, ax = plt.subplots(figsize=(9, 3.5))
-        ax.bar(breakdown["Component"], breakdown["ΔP (bar)"], color="#2b5c8f")
+        # Use row positions so repeated component names do not overlap.
+        positions = list(range(len(breakdown)))
+        ax.bar(positions, breakdown["ΔP (bar)"], color="#2b5c8f")
+        ax.set_xticks(positions)
+        ax.set_xticklabels(breakdown["Component"])
         ax.set_ylabel("Pressure loss (bar)")
         ax.set_title("Loss by path component")
         ax.tick_params(axis="x", rotation=20)
         st.pyplot(fig)
-    except (ValueError, ZeroDivisionError, TypeError) as error:
+    except (ValueError, ZeroDivisionError, TypeError, AttributeError, OverflowError) as error:
         st.error(f"Unable to calculate this path: {error}")

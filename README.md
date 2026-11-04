@@ -22,7 +22,15 @@ Enter:
 - **Temperature** in °C.
 - A pure liquid, or a two-liquid mixture and the mole fraction of component 1.
 
+Air is available as a standalone selection under **Pure fluid**. Its properties come from `Mixture("air", T=..., P=...)`, the predefined dry-air mixture of nitrogen, oxygen and argon, rather than `Chemical("air")`. It is excluded from the two-component mixture selectors because it already contains multiple species. The gas/compressible-flow warnings remain in effect; this change supplies air properties and does not add a compressible-flow solver.
+
+**Outlet pressure means the pressure in a large receiving volume after discharge**, not a pressure measured inside the final passage. Every path includes one discharge loss, K = 1, using the final outlet velocity; this loss is included in the final component's result row. No separate inlet-reservoir entrance loss is added by this outlet model.
+
+Inputs must be finite numbers. Absolute pressures, diameters, bend radius and valve Cv/Kv must be greater than zero; temperature must be above -273.15°C. Straight-tube and restrictor lengths may be zero but cannot be negative; a bend's total length must include its arc. Blank optional valve bores are allowed except that a final valve requires its outlet ID for discharge loss. Typed NaN or infinity values are rejected. Mixture-property failures are shown as an error message instead of a page exception. These input checks do not block gas calculations solely because of phase; the phase warnings still apply.
+
 The app uses `thermo` to obtain density and dynamic viscosity at the specified temperature and mean system pressure. The calculated density and viscosity are displayed in the results.
+
+The phase table checks the fluid at inlet, mean and outlet pressure, all at the selected temperature. Gas-containing phases trigger a compressible-flow/two-phase warning; other non-liquid or unknown phases also trigger a warning. These are warnings only: calculation remains available. Phase-check errors are displayed instead of crashing the phase table. The three checks do not exclude local cavitation or flashing inside a restriction.
 
 This model is intended for incompressible liquids. Do not use the liquid-flow result for nitrogen, hydrogen, or other gases without a compressible-flow model.
 
@@ -30,32 +38,39 @@ This model is intended for incompressible liquids. Do not use the liquid-flow re
 
 The table is read from top to bottom. One row represents one physical component. The **Name** column is optional and is only used as a result label.
 
+Direct calls to `solve_detailed_flow()` follow the same rule: omit `count` or set it to 1. Other count values are rejected. Represent repeated components with separate rows so their connections are calculated in the correct order; the final discharge loss is still added only once.
+
 Use the built-in table controls to add or delete rows. Use the **Move** column to rearrange a row:
 
 - `↑` moves it up one position.
 - `↓` moves it down one position.
+
+If an edit batch includes deletions and moves, deleted rows are removed first. Move requests then act on the surviving rows in original row-number order, using each row's current neighbor. New rows are appended afterward, and the displayed order is renumbered. Edits remain attached to their original component throughout.
 
 Fields that do not apply to the selected component type are automatically shown as `—` and are ignored by the calculation. All lengths and diameters in the table are in **mm**.
 
 | Component type | Required inputs |
 | --- | --- |
 | Straight tube | Tube ID, Tube length |
-| Bend tube | Tube ID, Tube length, Bend radius |
+| Bend tube | Tube ID, total centreline Tube length (including the bend), centreline Bend radius |
 | Barb | Restrictor inlet ID, Restrictor outlet ID, Restrictor length |
 | LBarb | Restrictor inlet ID, Restrictor outlet ID, Restrictor length |
 | Orifice | Restrictor inlet ID, Restrictor outlet ID, Restrictor length |
 | Compression fitting | Restrictor inlet ID, Restrictor outlet ID, Restrictor length |
-| Valve Cv | Valve Cv/Kv (enter Cv) |
-| Valve Kv | Valve Cv/Kv (enter Kv) |
+| Valve Cv | Valve Cv/Kv (enter Cv); outlet ID if final row |
+| Valve Kv | Valve Cv/Kv (enter Kv); outlet ID if final row |
 
 ### Path rules
 
-- A barb, L-barb, or orifice normally sits between two tube rows.
-- A compression fitting uses the same inlet/outlet-ID and length inputs as a barb, and normally sits between two tube rows.
-- A Cv or Kv valve must also follow a tube and normally sit between two tube rows.
-- Its inlet ID must fit the preceding tube ID; its outlet ID must fit the following tube ID.
-- A barb, L-barb, or orifice may be the final row. It is then treated as a free outlet discharging into a large volume. A valve may also be the final row.
-- A restrictor that is not the final row must be followed by a straight or bend tube. The app warns about invalid ordering and blocks calculation until it is corrected.
+- Tubes, fittings, and valves may connect directly in series.
+- Each adjacent outlet-to-inlet diameter change is modeled as one abrupt contraction or expansion, including changes between two tube rows. Matching bores add no transition loss.
+- Contraction coefficients use the chart's area ratio A2/A1 = (smaller ID / larger ID)². The solver uses the laminar curve up to Re = 2000 and the turbulent curves from Re = 4000. Between these values it linearly interpolates pressure loss between the two endpoint conditions. This transition treatment is a modeling approximation, not a curve supplied by the chart. Reynolds number and velocity refer to the smaller bore. Tube friction still uses its separate friction-factor correlation.
+- Each interface loss appears in the downstream component's result row, in addition to that component's own loss.
+- Inside a Barb, LBarb, Orifice, or Compression fitting, the entire entered length is approximated as one bore with diameter (inlet ID + outlet ID) / 2. Friction and the reported Reynolds number use this average diameter. No additional internal contraction/expansion loss is assumed because the internal profile is unknown.
+- The existing LBarb bend coefficient of 1.15 uses velocity at the same average diameter.
+- A compression fitting uses the same inlet/outlet-ID and length inputs as a barb.
+- Valve inlet/outlet IDs are optional except for the outlet ID of a final valve. A transition at a valve port is included only when both bores at that interface are known. Unknown bores are not inferred from components farther along the path; Cv/Kv loss still applies.
+- Any supported component may be the final row. Its large-volume discharge loss is calculated once as ρ × outlet velocity² / 2 (K = 1), using its outlet ID rather than an average ID. Adding a zero-length tube with the same ID does not change the total loss; the discharge term moves to the new final row.
 
 Example path:
 
@@ -64,6 +79,16 @@ Straight tube → Barb → Bend tube → LBarb → Straight tube → Orifice
 ```
 
 The final orifice is valid because it is the outlet.
+
+### What "Orifice" means in this app
+
+The Orifice option represents our constant-bore restrictor: its inlet ID, internal bore ID, and outlet ID are the same. Enter that bore diameter in both **Restrictor inlet ID** and **Restrictor outlet ID**, and enter the passage length in **Restrictor length**.
+
+It uses the same simplified calculation as a Barb or Compression fitting: bore friction plus the applicable connection losses. With identical dimensions and neighboring components, these three types produce identical results. LBarb adds a bend loss with K = 1.15.
+
+Connection losses account for contraction from a larger upstream tube or expansion into a larger downstream tube. The final component of any type also includes discharge into a large volume, using its outlet velocity.
+
+This option does not apply a thin, sharp-edged orifice-plate discharge coefficient (Cd) or a dedicated flow-meter correlation. Actual entrance shape, hidden bore changes, and very short passages can affect losses beyond this approximation. Revisit the model if the physical restrictor geometry changes.
 
 ## 3. Calculate and interpret results
 
@@ -82,7 +107,8 @@ The solver uses Darcy–Weisbach tube losses and the hydraulic helper functions 
 ## Notes and limitations
 
 - Confirm the geometry, units, material properties, and component coefficients independently before using results for design decisions.
-- The bend-loss data is based on the available 90° bend correlations; bend tubes use a fixed 90° angle in the current UI.
+- The bend-loss data is based on the available 90° bend correlations; bend tubes use a fixed 90° angle in the current UI. Tube length includes the bend arc and any straight portions, and must be at least π × bend radius / 2. Friction uses this total length; the local bend loss is added separately. For example, a 50 mm bend radius requires at least 78.54 mm of centreline length.
+- The tabulated bend-coefficient data covers radius/ID ratios of 2.26–11.71 and Reynolds numbers of 10–100000. Outside those ranges the nearest endpoint coefficient is used as an approximation. Radius-ratio warnings appear before calculation, while Reynolds-number warnings are based only on the final solved flow. Warnings do not prevent calculation, and do not replace the actual dimensions in the friction calculation. The default 50 mm radius and 3.175 mm ID give r/D ≈ 15.75, so the default bend uses the 11.71 curve and shows a warning.
 - Valve Cv/Kv calculations use liquid-flow conventions and fluid specific gravity relative to water.
 
 - streamlit web for quick flow calculation.
