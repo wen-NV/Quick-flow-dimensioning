@@ -1,8 +1,8 @@
-streamlit
-pandas
-numpy
-matplotlib
-scipy
-fluids>=1.0.0
-chemicals>=1.2.0
-thermo>=0.6.0
+streamlit==1.66.1
+pandas == 3.1.0
+numpy == 2.5.4
+matplotlib == 3.11.2
+scipy == 1.18.1
+fluids>=1.3.1
+chemicals>=1.5.2
+thermo>=0.6.1
