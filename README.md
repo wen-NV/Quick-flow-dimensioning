@@ -12,7 +12,7 @@ pip install -r requirements.txt
 streamlit run quick_flow_dimensioning.py
 ```
 
-The app downloads the latest `general_function.py` helper from the configured public GitHub repository. Internet access is required when that helper is refreshed.
+Installing the requirements also installs the pinned `general-fluid-function` release from GitHub. Update its version in `requirements.txt` to adopt a newer release.
 
 ## 1. Set fluid and pressure conditions
 

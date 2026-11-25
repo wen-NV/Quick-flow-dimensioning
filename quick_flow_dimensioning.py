@@ -12,6 +12,7 @@ import streamlit as st
 from thermo import Mixture
 
 import detailed_flow
+import general_function as process_functions
 from simulation_csv import PATH_COLUMNS, PHASE_COLUMNS, RESULT_FIELDS, read_simulation_csv, write_simulation_csv
 
 # Streamlit retains imported modules between reruns; reload this local solver
@@ -23,24 +24,6 @@ detailed_flow = importlib.reload(detailed_flow)
 #BASE_DIR = Path(__file__).resolve().parent
 #PROJECT_PATH = BASE_DIR / "Process_Parameters"
 
-
-
-import importlib
-import urllib.request
-
-@st.cache_data(ttl=300)
-def sync_fluid_functions():
-    url = "https://raw.githubusercontent.com/wen-NV/general_fluid_function/main/general_function.py"
-    urllib.request.urlretrieve(url, "general_function.py")
-
-# 1. Download file
-sync_fluid_functions()
-
-# 2. Tell Python to refresh its file scanner
-importlib.invalidate_caches()
-
-# 3. Import safely
-import general_function as process_functions
 
 
 st.set_page_config(page_title="Detailed Fluid Path Calculator", layout="wide")
