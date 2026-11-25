@@ -106,6 +106,14 @@ The app displays:
 
 The solver uses Darcy–Weisbach tube losses and the hydraulic helper functions in `general_function.py` for friction factors and local-loss coefficients.
 
+### Save and reopen a simulation
+
+Use **Save simulation as CSV** to download the fluid settings, ordered flow path, and any calculated results in a spreadsheet-friendly file. In Google Sheets, choose **File → Import → Upload**, select the CSV, and turn off automatic conversion to numbers, dates, and formulas if you intend to load the file back into the calculator. Keep the section headings and blank separator rows when editing the sheet.
+
+**Load simulation** accepts CSV and JSON files saved by the calculator. Changing an input in a CSV imports the revised setup and clears the saved results. Click **Calculate flow** to generate results for the revised setup. **Save simulation as JSON** is also available for app-to-app use.
+
+Both filenames include the date and time the app prepares the download, for example `quick-flow-simulation_2026-11-25_14-30-05.csv`.
+
 ## Notes and limitations
 
 - Confirm the geometry, units, material properties, and component coefficients independently before using results for design decisions.
