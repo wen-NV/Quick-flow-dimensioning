@@ -37,6 +37,7 @@ GAS_RESULT_FIELDS = {
     "outlet_flow_l_min": "Actual flow at outlet bore (L/min)",
     "outlet_static_pressure_pa": "Outlet bore static pressure (Pa)",
 }
+STANDARD_FLOW_RESULT = {"standard_flow_l_min": "Standard flow (SLPM at 0 °C, 1.01325 bar(a))"}
 
 
 def spreadsheet_cell(value):
@@ -86,7 +87,8 @@ def write_simulation_csv(simulation):
     ))
     if result is not None:
         section("Results", ["Metric", "Value"], (
-            (label, result[field]) for field, label in (RESULT_FIELDS | GAS_RESULT_FIELDS).items()
+            (label, result[field])
+            for field, label in (RESULT_FIELDS | GAS_RESULT_FIELDS | STANDARD_FLOW_RESULT).items()
             if field in result
         ))
         section("Pressure-loss breakdown", BREAKDOWN_COLUMNS, (
@@ -146,7 +148,8 @@ def read_simulation_csv(contents):
             summary = dict(table("Results", ["Metric", "Value"]))
             result = {field: float(summary[label]) for field, label in RESULT_FIELDS.items()}
             result.update({
-                field: float(summary[label]) for field, label in GAS_RESULT_FIELDS.items() if label in summary
+                field: float(summary[label])
+                for field, label in (GAS_RESULT_FIELDS | STANDARD_FLOW_RESULT).items() if label in summary
             })
             result["breakdown"] = [
                 dict(zip(BREAKDOWN_COLUMNS, (name, kind, float(loss), float(reynolds))))

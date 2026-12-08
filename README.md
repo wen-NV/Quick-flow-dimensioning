@@ -102,7 +102,7 @@ The app displays:
 
 The liquid solver uses constant density with Darcy–Weisbach losses and a discharge coefficient of K = 1. The gas solver balances mass flow through the ordered path using the isothermal ideal-gas momentum equation, including acceleration as density falls. It uses smooth-wall Churchill friction and treats local loss coefficients as equivalent passage resistance. It checks each modeled bore for critical flow and reports pressure losses as changes in isothermal total pressure. The final row includes the discharge into the receiving volume. [NASA isothermal-flow analysis](https://ntrs.nasa.gov/api/citations/19760005229/downloads/19760005229.pdf)
 
-For gases, the app shows mass flow, actual inlet and outlet-bore volumetric flow, and outlet-bore static pressure. The density shown is the ideal-gas value at the mean input pressure. The viscosity is obtained from Thermo at the entered temperature and mean pressure.
+Gas results include mass flow and standard flow in SLPM referenced to 0 °C and 1.01325 bar(a). Check the reference conditions on the flow meter when comparing measured values. Actual inlet and outlet-bore flows are shown with their respective pressures. For a choked valve at fixed temperature, increasing inlet pressure can raise mass flow while actual inlet L/min stays the same. The density shown is the ideal-gas value at the mean input pressure. The viscosity is obtained from Thermo at the entered temperature and mean pressure.
 
 ### Save and reopen a simulation
 

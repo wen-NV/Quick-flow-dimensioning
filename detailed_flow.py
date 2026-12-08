@@ -11,6 +11,15 @@ from scipy.optimize import brentq
 from thermo import Chemical, Mixture
 
 
+STANDARD_PRESSURE_PA = 101_325
+STANDARD_TEMPERATURE_K = 273.15
+
+
+def standard_flow_l_min(actual_flow_l_min: float, pressure_pa: float, temperature_k: float) -> float:
+    """Express an ideal-gas volume rate at 0 °C and 1 atm."""
+    return actual_flow_l_min * (pressure_pa / STANDARD_PRESSURE_PA) * (STANDARD_TEMPERATURE_K / temperature_k)
+
+
 def create_fluid(name: str, temperature_k: float, pressure_pa: float) -> Chemical | Mixture:
     """Air is a predefined mixture; other names identify pure substances."""
     if name.strip().lower() == "air":
@@ -484,6 +493,7 @@ def solve_detailed_flow(
         return {
             "flow_m3_s": flow, "flow_l_min": flow * 60_000, "total_loss_pa": total,
             "mass_flow_kg_s": mass_flow,
+            "standard_flow_l_min": standard_flow_l_min(flow * 60_000, pressure_inlet_pa, temperature_k),
             "outlet_flow_l_min": mass_flow * gas_rt / outlet_static * 60_000,
             "outlet_static_pressure_pa": outlet_static,
             "density_kg_m3": rho, "viscosity_pa_s": mu, "breakdown": breakdown, "warnings": warnings,

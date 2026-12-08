@@ -75,6 +75,12 @@ def validate_saved_result(result, rows):
         finite_number(result.get(field)) and result[field] > 0 for field in GAS_RESULT_FIELDS
     ):
         raise ValueError("Invalid saved gas flow results.")
+    if "standard_flow_l_min" in result and (
+        "mass_flow_kg_s" not in result
+        or not finite_number(result["standard_flow_l_min"])
+        or result["standard_flow_l_min"] <= 0
+    ):
+        raise ValueError("Invalid saved standard flow.")
     breakdown = result.get("breakdown")
     if not rows or not isinstance(breakdown, list) or len(breakdown) != len(rows):
         raise ValueError("The saved pressure-loss breakdown does not match the flow path.")
@@ -175,6 +181,8 @@ def load_simulation():
                 "gas" in row["Detected phase"].lower().split(" + ") for row in phase["rows"]
             ):
                 result = phase = None
+            elif "mass_flow_kg_s" in result and widget_values["temperature_c"] <= -273.15:
+                raise ValueError("Saved gas flow requires a temperature above absolute zero.")
         table = pd.DataFrame(rows, columns=PATH_COLUMNS, dtype="object")
         table["Move"] = ""
     except (ValueError, KeyError, TypeError, OverflowError, RecursionError, csv.Error) as error:
@@ -603,6 +611,11 @@ elif calculate_clicked:
     except (ValueError, ZeroDivisionError, TypeError, AttributeError, OverflowError) as error:
         st.error(f"Unable to calculate this path: {error}")
 
+if result is not None and "mass_flow_kg_s" in result and "standard_flow_l_min" not in result:
+    result["standard_flow_l_min"] = detailed_flow.standard_flow_l_min(
+        result["flow_l_min"], p_inlet_bar * 100_000, temperature_k,
+    )
+
 simulation = {"format": simulation_format, "version": 1, "inputs": inputs, "results": result, "phase_check": phase}
 try:
     saved_json = json.dumps(simulation, ensure_ascii=False, allow_nan=False, indent=2)
@@ -640,15 +653,21 @@ if result is not None:
 
     st.header("3. Results")
     gas_result = "mass_flow_kg_s" in result
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Actual inlet flow" if gas_result else "Solved flow rate", f"{result['flow_l_min']:.2f} L/min")
+    if gas_result:
+        m1, standard, m2, m3, m4, m5 = st.columns(6)
+        m1.metric("Mass flow", f"{result['mass_flow_kg_s'] * 1000:.4g} g/s")
+        standard.metric("Standard flow", f"{result['standard_flow_l_min']:.4g} SLPM")
+    else:
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Solved flow rate", f"{result['flow_l_min']:.2f} L/min")
     m2.metric("Pressure drop", f"{pressure_drop_pa / 100_000:.2f} bar")
     m3.metric("Calculated losses", f"{result['total_loss_pa'] / 100_000:.2f} bar")
     m4.metric("Mean-pressure density" if gas_result else "Density", f"{result['density_kg_m3']:.3g} kg/m³")
     m5.metric("Viscosity", f"{result['viscosity_pa_s'] * 1000:.3f} mPa·s")
     if gas_result:
         st.caption(
-            f"Mass flow {result['mass_flow_kg_s'] * 1000:.4g} g/s. "
+            "Standard flow is referenced to 0 °C and 1.01325 bar(a). "
+            f"Actual inlet flow {result['flow_l_min']:.4g} L/min at {p_inlet_bar:.4g} bar(a). "
             f"Actual outlet flow {result['outlet_flow_l_min']:.4g} L/min "
             f"at {result['outlet_static_pressure_pa'] / 100_000:.4g} bar(a) in the final bore."
         )
