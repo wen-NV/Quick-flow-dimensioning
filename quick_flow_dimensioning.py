@@ -13,7 +13,7 @@ from thermo import Mixture
 
 import detailed_flow
 import general_function as process_functions
-from simulation_csv import PATH_COLUMNS, PHASE_COLUMNS, RESULT_FIELDS, read_simulation_csv, write_simulation_csv
+from simulation_csv import GAS_RESULT_FIELDS, PATH_COLUMNS, PHASE_COLUMNS, RESULT_FIELDS, read_simulation_csv, write_simulation_csv
 
 # Streamlit retains imported modules between reruns; reload this local solver
 # so edits to detailed_flow.py are applied without restarting the app.
@@ -43,13 +43,13 @@ with st.expander("How to use this app", expanded=False):
 
     **Path rule:** Fittings and valves may connect directly in series. For a fitting-to-fitting interface, the calculation uses the previous component's outlet ID and the next component's inlet ID. A final fitting may discharge directly to the outlet.
 
-**Outlet pressure:** Enter the pressure in the large receiving volume after discharge, not the pressure inside the final tube or fitting. The calculation adds one discharge loss (K = 1), using the final outlet velocity, and includes it in the final component's result row. This applies to every component type. If the final component is a valve, you must enter its **Restrictor outlet ID (mm)**. Adding a zero-length tube with the same ID does not change the total loss.
+**Outlet pressure:** Enter the absolute pressure in the large receiving volume after discharge. The final row includes discharge to this volume. A final valve requires its **Restrictor outlet ID (mm)**.
 
 **Bend-data limits:** The tabulated bend coefficients cover r/D = 2.26–11.71 and Re = 10–100000. Outside these ranges, the nearest endpoint is used and a warning is displayed. Geometry warnings appear before calculation; Reynolds-number warnings use the final solved flow. Calculation remains available. These limits apply to the bend coefficient, not to the dimensions used for tube friction.
 
-**Air:** Select Air under Pure fluid to use the predefined dry-air mixture of nitrogen, oxygen and argon. Air is not available as a component in the two-component mixture selector. Gas and compressible-flow warnings still apply.
+**Gases:** Select Air, Nitrogen, Hydrogen, or a gas mixture. The gas solver assumes an ideal gas at constant temperature and treats inlet pressure as reservoir pressure. Reported gas volumes are at inlet conditions and at the final outlet bore.
 
-All path-table dimensions are in **mm**. For a bend tube, **Tube length** is the total centreline length, including the curved section. **Bend radius** is measured to the centreline; the bend angle is fixed at 90°. The total length must be at least π × radius / 2. This model is for liquids and gas in low pressure differences, not compressible gas flow for now.
+All path-table dimensions are in **mm**. For a bend tube, **Tube length** is the total centreline length, including the curved section. **Bend radius** is measured to the centreline; the bend angle is fixed at 90°. The total length must be at least π × radius / 2.
         """
     )
 
@@ -71,6 +71,10 @@ def finite_number(value):
 def validate_saved_result(result, rows):
     if not isinstance(result, dict) or not all(finite_number(result.get(field)) for field in RESULT_FIELDS):
         raise ValueError("Invalid simulation result summary.")
+    if GAS_RESULT_FIELDS.keys() & result.keys() and not all(
+        finite_number(result.get(field)) and result[field] > 0 for field in GAS_RESULT_FIELDS
+    ):
+        raise ValueError("Invalid saved gas flow results.")
     breakdown = result.get("breakdown")
     if not rows or not isinstance(breakdown, list) or len(breakdown) != len(rows):
         raise ValueError("The saved pressure-loss breakdown does not match the flow path.")
@@ -167,6 +171,10 @@ def load_simulation():
         if result is not None:
             validate_saved_result(result, rows)
             validate_saved_phase(phase)
+            if "mass_flow_kg_s" not in result and any(
+                "gas" in row["Detected phase"].lower().split(" + ") for row in phase["rows"]
+            ):
+                result = phase = None
         table = pd.DataFrame(rows, columns=PATH_COLUMNS, dtype="object")
         table["Move"] = ""
     except (ValueError, KeyError, TypeError, OverflowError, RecursionError, csv.Error) as error:
@@ -301,8 +309,7 @@ def check_fluid_phase(fluid):
     ]
     phase_rows = []
     phase_errors = []
-    gas_detected = False
-    non_liquid_detected = False
+    phases = []
     for location, pressure_bar in phase_conditions:
         phase, error = detailed_flow.check_fluid_phase(
             fluid, temperature_c + 273.15, pressure_bar * 100_000,
@@ -313,10 +320,7 @@ def check_fluid_phase(fluid):
             "Temperature (°C)": temperature_c,
             "Detected phase": phase_names.get(phase, "Unknown"),
         })
-        if phase and "g" in phase.split("/"):
-            gas_detected = True
-        if phase != "l":
-            non_liquid_detected = True
+        phases.append(phase)
         if error:
             phase_errors.append(f"{location}: {error}")
 
@@ -328,13 +332,14 @@ def check_fluid_phase(fluid):
     def info(message):
         messages.append(["info", message])
 
-    if gas_detected:
+    if all(phase == "g" for phase in phases):
+        info("Compressible gas flow uses an isothermal ideal-gas model. Choking is assessed along the solved path.")
+    elif any(phase and "g" in phase.split("/") for phase in phases):
         warning(
-            "Gas or a gas-containing phase is detected at the selected temperature and one or more pressures. "
-            "Compressible gas flow requires a compressible-flow model; liquid–gas flow requires a two-phase model. "
-            "The current constant-density result may be unreliable. Calculation remains available."
+            "The phase check indicates a gas–liquid transition or an unresolved gas phase. "
+            "The compressible solver requires gas at all three pressures."
         )
-    elif non_liquid_detected:
+    elif any(phase != "l" for phase in phases):
         warning(
             "A solid, mixed or unknown phase was detected. The current liquid-flow model may not apply. "
             "Calculation remains available."
@@ -342,32 +347,6 @@ def check_fluid_phase(fluid):
     if phase_errors:
         warning("Unable to determine some fluid phases: " + " ".join(phase_errors))
 
-    gas_fluids = {"air", "nitrogen", "hydrogen"}
-    if fluid_mode == "Pure fluid" and fluid.lower() in gas_fluids and gas_detected:
-        gas = detailed_flow.create_fluid(
-            fluid,
-            temperature_k=temperature_k,
-            pressure_pa=((p_inlet_bar + p_outlet_bar) / 2) * 100_000,
-        )
-        gamma = gas.isentropic_exponent or 1.4
-        critical_ratio = (2 / (gamma + 1)) ** (gamma / (gamma - 1))
-        pressure_ratio = p_outlet_bar / p_inlet_bar
-        critical_pressure_bar = p_inlet_bar * critical_ratio
-        info(
-            f"Gas screen — γ = {gamma:.3f}; Pout/Pin = {pressure_ratio:.3f}; "
-            f"ideal-gas critical ratio = {critical_ratio:.3f}; "
-            f"critical outlet pressure = {critical_pressure_bar:.3f} bar(a)."
-        )
-        if pressure_ratio <= critical_ratio:
-            warning(
-                "Possible choked flow: the overall outlet pressure is at or below the ideal-gas critical pressure. "
-                "A compressible gas model is required; the current liquid-model flow result is not valid."
-            )
-        else:
-            warning(
-                "Gas selected: the global pressure ratio is above the ideal-gas choking threshold, but a local "
-                "restriction may still choke. Use a compressible gas model for a design-quality result."
-            )
     return {"rows": phase_rows, "messages": messages}
 
 
@@ -660,12 +639,19 @@ if result is not None:
             st.warning(warning)
 
     st.header("3. Results")
+    gas_result = "mass_flow_kg_s" in result
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Solved flow rate", f"{result['flow_l_min']:.2f} L/min")
+    m1.metric("Actual inlet flow" if gas_result else "Solved flow rate", f"{result['flow_l_min']:.2f} L/min")
     m2.metric("Pressure drop", f"{pressure_drop_pa / 100_000:.2f} bar")
     m3.metric("Calculated losses", f"{result['total_loss_pa'] / 100_000:.2f} bar")
-    m4.metric("Density", f"{result['density_kg_m3']:.1f} kg/m³")
+    m4.metric("Mean-pressure density" if gas_result else "Density", f"{result['density_kg_m3']:.3g} kg/m³")
     m5.metric("Viscosity", f"{result['viscosity_pa_s'] * 1000:.3f} mPa·s")
+    if gas_result:
+        st.caption(
+            f"Mass flow {result['mass_flow_kg_s'] * 1000:.4g} g/s. "
+            f"Actual outlet flow {result['outlet_flow_l_min']:.4g} L/min "
+            f"at {result['outlet_static_pressure_pa'] / 100_000:.4g} bar(a) in the final bore."
+        )
     breakdown = pd.DataFrame(result["breakdown"])
     # Keep numeric pressure losses for plotting; format only the table copy.
     breakdown["ΔP (bar)"] = breakdown["ΔP (Pa)"] / 100_000

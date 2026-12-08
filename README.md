@@ -1,7 +1,7 @@
 
 # Detailed Fluid Path Calculator
 
-A Streamlit app for estimating liquid flow through an ordered fluid path. It balances the available pressure drop against tube friction and local losses from bends, barbs, L-barbs, orifices, and valves.
+A Streamlit app for estimating liquid and gas flow through an ordered fluid path. It balances the available pressure drop against tube friction and local losses from bends, barbs, L-barbs, orifices, and valves.
 
 ## Start the app
 
@@ -24,17 +24,13 @@ Enter:
 
 For a mixture, select **Mole fraction**, **Mass fraction**, or **Liquid volume fraction**. Enter component 1's fraction between 0 and 1 (for example, 0.25 means 25%); component 2's fraction is calculated as 1 minus that value. Mole fractions describe amounts in moles, mass fractions describe masses, and liquid volume fractions describe pure-liquid volumes before mixing at the selected temperature and mean pressure. Liquid volumes may change on mixing, so this is not a fraction of the final mixed volume. For gases, use mole or mass fractions. The selected basis is converted to one composition, which is retained for the inlet, mean and outlet phase checks and the flow calculation.
 
-Air is available as a standalone selection under **Pure fluid**. Its properties come from `Mixture("air", T=..., P=...)`, the predefined dry-air mixture of nitrogen, oxygen and argon, rather than `Chemical("air")`. It is excluded from the two-component mixture selectors because it already contains multiple species. The gas/compressible-flow warnings remain in effect; this change supplies air properties and does not add a compressible-flow solver.
+Air is available as a standalone selection under **Pure fluid** and uses Thermo's predefined dry-air mixture of nitrogen, oxygen and argon.
 
-**Outlet pressure means the pressure in a large receiving volume after discharge**, not a pressure measured inside the final passage. Every path includes one discharge loss, K = 1, using the final outlet velocity; this loss is included in the final component's result row. No separate inlet-reservoir entrance loss is added by this outlet model.
+**Outlet pressure means the absolute pressure in the large receiving volume after discharge.** The final row includes discharge to that volume. For gases, enter the absolute inlet reservoir pressure. The final bore's static pressure can be higher than the receiving pressure when discharge chokes.
 
-Inputs must be finite numbers. Absolute pressures, diameters, bend radius and valve Cv/Kv must be greater than zero; temperature must be above -273.15°C. Straight-tube and restrictor lengths may be zero but cannot be negative; a bend's total length must include its arc. Blank optional valve bores are allowed except that a final valve requires its outlet ID for discharge loss. Typed NaN or infinity values are rejected. Mixture-property failures are shown as an error message instead of a page exception. These input checks do not block gas calculations solely because of phase; the phase warnings still apply.
+Inputs must be finite numbers. Absolute pressures, diameters, bend radius and valve Cv/Kv must be greater than zero. Temperature must be above -273.15°C. Straight-tube and restrictor lengths may be zero. A bend's total length must include its arc. A final valve requires its outlet ID for discharge.
 
-The app uses `thermo` to obtain density and dynamic viscosity at the specified temperature and mean system pressure. The calculated density and viscosity are displayed in the results.
-
-The phase table checks the fluid at inlet, mean and outlet pressure, all at the selected temperature. Gas-containing phases trigger a compressible-flow/two-phase warning; other non-liquid or unknown phases also trigger a warning. These are warnings only: calculation remains available. Phase-check errors are displayed instead of crashing the phase table. The three checks do not exclude local cavitation or flashing inside a restriction.
-
-This model is intended for incompressible liquids. Do not use the liquid-flow result for nitrogen, hydrogen, or other gases without a compressible-flow model.
+The phase table checks inlet, mean and outlet pressure at the selected temperature. A fluid classified as gas at all three pressures uses the compressible solver. Gas–liquid transitions require a two-phase model. The pressure checks can miss local cavitation or flashing inside a restriction.
 
 ## 2. Build the ordered flow path
 
@@ -72,7 +68,7 @@ Fields that do not apply to the selected component type are automatically shown 
 - The existing LBarb bend coefficient of 1.15 uses velocity at the same average diameter.
 - A compression fitting uses the same inlet/outlet-ID and length inputs as a barb.
 - Valve inlet/outlet IDs are optional except for the outlet ID of a final valve. A transition at a valve port is included only when both bores at that interface are known. Unknown bores are not inferred from components farther along the path; Cv/Kv loss still applies.
-- Any supported component may be the final row. Its large-volume discharge loss is calculated once as ρ × outlet velocity² / 2 (K = 1), using its outlet ID rather than an average ID. Adding a zero-length tube with the same ID does not change the total loss; the discharge term moves to the new final row.
+- Any supported component may be the final row. The discharge calculation uses its outlet ID. Adding a same-bore, zero-length tube moves the discharge term to the new final row.
 
 Example path:
 
@@ -104,13 +100,17 @@ The app displays:
 - Per-component pressure-loss and Reynolds-number table
 - Pressure-loss bar chart
 
-The solver uses Darcy–Weisbach tube losses and the hydraulic helper functions in `general_function.py` for friction factors and local-loss coefficients.
+The liquid solver uses constant density with Darcy–Weisbach losses and a discharge coefficient of K = 1. The gas solver balances mass flow through the ordered path using the isothermal ideal-gas momentum equation, including acceleration as density falls. It uses smooth-wall Churchill friction and treats local loss coefficients as equivalent passage resistance. It checks each modeled bore for critical flow and reports pressure losses as changes in isothermal total pressure. The final row includes the discharge into the receiving volume. [NASA isothermal-flow analysis](https://ntrs.nasa.gov/api/citations/19760005229/downloads/19760005229.pdf)
+
+For gases, the app shows mass flow, actual inlet and outlet-bore volumetric flow, and outlet-bore static pressure. The density shown is the ideal-gas value at the mean input pressure. The viscosity is obtained from Thermo at the entered temperature and mean pressure.
 
 ### Save and reopen a simulation
 
 Use **Save simulation as CSV** to download the fluid settings, ordered flow path, and any calculated results in a spreadsheet-friendly file. In Google Sheets, choose **File → Import → Upload**, select the CSV, and turn off automatic conversion to numbers, dates, and formulas if you intend to load the file back into the calculator. Keep the section headings and blank separator rows when editing the sheet.
 
 **Load simulation** accepts CSV and JSON files saved by the calculator. Changing an input in a CSV imports the revised setup and clears the saved results. Click **Calculate flow** to generate results for the revised setup. **Save simulation as JSON** is also available for app-to-app use.
+
+Simulations saved with the previous gas calculation reopen with their original inputs and require recalculation.
 
 Both filenames include the date and time the app prepares the download, for example `quick-flow-simulation_2026-11-25_14-30-05.csv`.
 
@@ -119,7 +119,8 @@ Both filenames include the date and time the app prepares the download, for exam
 - Confirm the geometry, units, material properties, and component coefficients independently before using results for design decisions.
 - The bend-loss data is based on the available 90° bend correlations; bend tubes use a fixed 90° angle in the current UI. Tube length includes the bend arc and any straight portions, and must be at least π × bend radius / 2. Friction uses this total length; the local bend loss is added separately. For example, a 50 mm bend radius requires at least 78.54 mm of centreline length.
 - The tabulated bend-coefficient data covers radius/ID ratios of 2.26–11.71 and Reynolds numbers of 10–100000. Outside those ranges the nearest endpoint coefficient is used as an approximation. Radius-ratio warnings appear before calculation, while Reynolds-number warnings are based only on the final solved flow. Warnings do not prevent calculation, and do not replace the actual dimensions in the friction calculation. The default 50 mm radius and 3.175 mm ID give r/D ≈ 15.75, so the default bend uses the 11.71 curve and shows a warning.
-- Valve Cv/Kv calculations use liquid-flow conventions and fluid specific gravity relative to water.
+- Gas calculations assume constant temperature, ideal-gas behavior and smooth bores. Predictions of internal choking use the entered bore sizes and simplified local-loss coefficients. High-pressure real-gas effects, temperature changes, and downstream shock structure are outside this model.
+- Gas valves are represented by equivalent isentropic nozzles calibrated from Cv/Kv. Manufacturer data such as the pressure-drop ratio factor xT are needed for valve-specific choking limits. [Emerson valve sizing handbook](https://www.emerson.com/is/content/emerson/it/final-control/flow-controls/valves/documents/control-valve-handbook-en-3661206.pdf#page=120)
 
 - streamlit web for quick flow calculation.
 

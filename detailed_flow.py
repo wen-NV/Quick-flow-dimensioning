@@ -5,6 +5,9 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from fluids.constants import R
+from fluids.friction import Churchill_1977
+from scipy.optimize import brentq
 from thermo import Chemical, Mixture
 
 
@@ -46,7 +49,7 @@ def bend_range_warnings(component: dict[str, Any], reynolds: float | None = None
 
 
 def check_fluid_phase(
-    fluid: str | Mixture, temperature_k: float, pressure_pa: float,
+    fluid: str | Chemical | Mixture, temperature_k: float, pressure_pa: float,
 ) -> tuple[str | None, str | None]:
     """Return (phase, error) at one condition without changing the input fluid."""
     try:
@@ -56,11 +59,59 @@ def check_fluid_phase(
             raise ValueError("Absolute pressure must be finite and positive.")
         if isinstance(fluid, str):
             sample = create_fluid(fluid, temperature_k, pressure_pa)
+        elif isinstance(fluid, Chemical):
+            sample = Chemical(fluid.CAS, T=temperature_k, P=pressure_pa)
         else:
             sample = Mixture(IDs=fluid.IDs, zs=fluid.zs, T=temperature_k, P=pressure_pa)
         return sample.phase, None
     except (ValueError, TypeError, AttributeError, ZeroDivisionError, OverflowError) as error:
         return None, str(error)
+
+
+def _gas_passage_inlet(total_pressure, critical_pressure, resistance):
+    """March upstream using p_total = p_static × exp(velocity² / (2 R T))."""
+    critical_total = critical_pressure * math.sqrt(math.e)
+    choked = total_pressure < critical_total
+    if resistance == 0:
+        return max(total_pressure, critical_total), choked
+    if choked:
+        outlet_static = critical_pressure
+    else:
+        outlet_static = brentq(
+            lambda p: p * math.exp(0.5 * (critical_pressure / p)**2) - total_pressure,
+            critical_pressure, total_pressure, xtol=1e-10,
+        )
+
+    # Integrated momentum equation: p1² - p2² - 2 p*² ln(p1/p2)
+    # = p*² (f L/D + K). Solve on the subcritical velocity branch.
+    def momentum_residual(delta):
+        return (
+            delta * (2 * outlet_static + delta)
+            - 2 * critical_pressure**2 * math.log1p(delta / outlet_static)
+            - resistance
+        )
+
+    delta = brentq(momentum_residual, 0, 2 * math.sqrt(resistance), xtol=1e-10)
+    inlet_static = outlet_static + delta
+    return inlet_static * math.exp(0.5 * (critical_pressure / inlet_static)**2), choked
+
+
+def _gas_valve_inlet(downstream_pressure, pressure_scale, gamma):
+    """Equivalent isentropic nozzle calibrated to the valve's low-drop Cv/Kv."""
+    exponent = (gamma - 1) / gamma
+    critical_ratio = (2 / (gamma + 1))**(1 / exponent)
+
+    def flow_factor(ratio):
+        return ratio**(1 / gamma) * math.sqrt(-math.expm1(exponent * math.log(ratio)) / exponent)
+
+    critical_inlet = pressure_scale / flow_factor(critical_ratio)
+    if downstream_pressure <= critical_inlet * critical_ratio:
+        return critical_inlet, True
+    ratio = brentq(
+        lambda r: downstream_pressure * flow_factor(r) / r - pressure_scale,
+        critical_ratio, 1, xtol=1e-15,
+    )
+    return downstream_pressure / ratio, False
 
 
 def solve_detailed_flow(
@@ -86,14 +137,38 @@ def solve_detailed_flow(
     if not path_components:
         raise ValueError("Add at least one path component.")
 
+    mean_pressure = pressure_outlet_pa + pressure_drop_pa / 2
     if isinstance(fluid, str):
-        mean_pressure = (pressure_inlet_pa + pressure_outlet_pa) / 2
         chemical = create_fluid(fluid, temperature_k, mean_pressure)
+    elif isinstance(fluid, Mixture):
+        chemical = Mixture(IDs=fluid.IDs, zs=fluid.zs, T=temperature_k, P=mean_pressure)
+    elif isinstance(fluid, Chemical):
+        chemical = Chemical(fluid.CAS, T=temperature_k, P=mean_pressure)
     else:
         chemical = fluid
     rho, mu = chemical.rho, chemical.mu
     if not rho or not mu or not math.isfinite(rho) or not math.isfinite(mu) or rho <= 0 or mu <= 0:
         raise ValueError(f"Thermo could not determine density or viscosity for {fluid!r}.")
+
+    is_gas = False
+    if isinstance(chemical, (Chemical, Mixture)):
+        phases = [chemical.phase]
+        for pressure in (pressure_inlet_pa, pressure_outlet_pa):
+            phase, _ = check_fluid_phase(chemical, temperature_k, pressure)
+            phases.append(phase)
+        is_gas = all(phase == "g" for phase in phases)
+        if not is_gas and any(phase and "g" in phase.split("/") for phase in phases):
+            raise ValueError("The fluid must stay in one phase across the path. Gas–liquid flow requires a two-phase model.")
+
+    # Express gas loss coefficients at fixed density so the correlations use
+    # Reynolds number based on mass flux. The gas march uses local pressure.
+    gas_rt = R * temperature_k * 1000 / chemical.MW if is_gas else None
+    if is_gas:
+        rho = mean_pressure / gas_rt
+
+    def friction_factor(reynolds):
+        reynolds = max(reynolds, 1e-12)
+        return Churchill_1977(reynolds, eD=0) if is_gas else functions.friction_factor(reynolds)
 
     def bend_zeta(reynolds: float, radius_ratio: float, angle_deg: float) -> float:
         """Interpolate available 90° bend data, then scale for bend angle."""
@@ -159,16 +234,6 @@ def solve_detailed_flow(
         for upstream, downstream in zip(path_components, path_components[1:])
     ]
 
-    """
-    interfaces = []
-
-    for upstream, downstream in zip(path_components, path_components[1:]):
-        outlet_id = component_bore(upstream, "outlet")
-        inlet_id = component_bore(downstream, "inlet")
-
-        interfaces.append((outlet_id, inlet_id))
-    """
-
     def interface_loss(flow: float, from_id: float | None, to_id: float | None) -> float:
         """Abrupt transition loss, referenced to velocity in the smaller bore."""
         if from_id is None or to_id is None or from_id == to_id:
@@ -206,10 +271,7 @@ def solve_detailed_flow(
             raise ValueError("Interface loss coefficient must be finite and non-negative.")
         return zeta * rho * velocity**2 / 2
 
-    def losses(flow: float) -> tuple[float, list[dict[str, float]]]:
-        total = 0.0
-        rows: list[dict[str, float]] = []
-
+    def component_losses(flow: float):
         for index, component in enumerate(path_components, 1):
             kind = component["type"]
             raw_name = component.get("name")
@@ -222,6 +284,7 @@ def solve_detailed_flow(
                     "Add separate rows for repeated components."
                 )
             loss, reynolds = 0.0, 0.0
+            bore = None
 
             if kind == "Straight tube":
                 diameter = float(component["id_m"])
@@ -231,7 +294,12 @@ def solve_detailed_flow(
                 if not math.isfinite(length) or length < 0:
                     raise ValueError("Straight tube length must be finite and non-negative.")
                 reynolds = functions.reynolds_number(flow, diameter, rho, mu)
-                loss = functions.tube_loss (flow,rho, mu,  diameter, length)
+                bore = diameter
+                if is_gas:
+                    velocity = flow / (math.pi * diameter**2 / 4)
+                    loss = friction_factor(reynolds) * length / diameter * rho * velocity**2 / 2
+                else:
+                    loss = functions.tube_loss(flow, rho, mu, diameter, length)
 
             elif kind == "Bend tube":
                 diameter = float(component["id_m"])
@@ -247,13 +315,14 @@ def solve_detailed_flow(
                 if not all(math.isfinite(value) and value > 0 for value in (radius, angle)):
                     raise ValueError("Bend radius and angle must be finite and positive.")
                 ratio = radius / diameter
+                bore = diameter
                 arc_length = radius * math.radians(angle)
                 if length < arc_length and not math.isclose(length, arc_length, rel_tol=1e-9, abs_tol=1e-12):
                     raise ValueError(
                         f"{name}: total tube length must include the bend arc "
                         f"and be at least {arc_length * 1000:.6g} mm."
                     )
-                friction = functions.friction_factor(max(reynolds, 1e-12))
+                friction = friction_factor(reynolds)
                 loss = (
                     friction * length / diameter + bend_zeta(reynolds, ratio, angle)
                 ) * rho * velocity**2 / 2
@@ -268,9 +337,10 @@ def solve_detailed_flow(
 
                 # Approximate the whole fitting as one average-diameter bore.
                 mean_id = (inlet_id + outlet_id) / 2
+                bore = mean_id
                 velocity = flow / (math.pi * mean_id**2 / 4)
                 reynolds = functions.reynolds_number(flow, mean_id, rho, mu)
-                friction = functions.friction_factor(max(reynolds, 1e-12))
+                friction = friction_factor(reynolds)
                 friction_loss = friction * length / mean_id * rho * velocity**2 / 2
 
                 bend_loss = 0.0
@@ -304,15 +374,21 @@ def solve_detailed_flow(
             else:
                 raise ValueError(f"Unknown component type: {kind}")
 
-            if index > 1:
-                # Each physical boundary belongs to exactly one row, regardless
-                # of whether the adjacent components are tubes, fittings or valves.
-                loss += interface_loss(flow, *interfaces[index - 2])
+            if not math.isfinite(loss) or loss < 0:
+                raise ValueError(f"{name}: calculated pressure loss must be finite and non-negative.")
+            yield {"Component": name, "Type": kind, "Re": reynolds}, bore, loss
 
-            if index == len(path_components):
+    def losses(flow: float):
+        total = 0.0
+        rows = []
+        for index, (row, _, loss) in enumerate(component_losses(flow)):
+            if index > 0:
+                loss += interface_loss(flow, *interfaces[index - 1])
+
+            if index == len(path_components) - 1:
                 # Every path discharges into a large volume, regardless of
                 # whether its final component is a tube, fitting or valve.
-                final_outlet_id = component_bore(component, "outlet")
+                final_outlet_id = component_bore(path_components[-1], "outlet")
                 if final_outlet_id is None:
                     raise ValueError(
                         "Enter the final valve's outlet ID to calculate discharge loss."
@@ -323,12 +399,95 @@ def solve_detailed_flow(
                 loss += outlet_loss
 
             if not math.isfinite(loss) or loss < 0:
-                raise ValueError(f"{name}: calculated pressure loss must be finite and non-negative.")
+                raise ValueError(f"{row['Component']}: calculated pressure loss must be finite and non-negative.")
             total += loss
-            rows.append({"Component": name, "Type": kind, "ΔP (Pa)": loss, "Re": reynolds})
+            rows.append({**row, "ΔP (Pa)": loss})
         if not math.isfinite(total):
             raise ValueError("Total pressure loss must be finite.")
         return total, rows
+
+    if is_gas:
+        final_id = component_bore(path_components[-1], "outlet")
+        if final_id is None:
+            raise ValueError("Enter the final valve's outlet ID to calculate discharge loss.")
+        outlet_area = math.pi * final_id**2 / 4
+        thermal_speed = math.sqrt(gas_rt)
+        has_valve = any(component["type"] in {"Valve Cv", "Valve Kv"} for component in path_components)
+        gamma = chemical.isentropic_exponent if has_valve else None
+        if has_valve and (gamma is None or not math.isfinite(gamma) or gamma <= 1):
+            raise ValueError("Gas valve sizing requires a heat capacity ratio greater than one.")
+
+        def march(mass_flow):
+            outlet_critical = mass_flow * thermal_speed / outlet_area
+            outlet_static = max(pressure_outlet_pa, outlet_critical)
+            pressure = outlet_static * math.exp(0.5 * (outlet_critical / outlet_static)**2)
+            rows = []
+            choked = ["discharge"] if outlet_static > pressure_outlet_pa else []
+
+            def passage(diameter, loss, location):
+                nonlocal pressure
+                area = math.pi * diameter**2 / 4
+                critical = mass_flow * thermal_speed / area
+                pressure, limited = _gas_passage_inlet(pressure, critical, 2 * mean_pressure * loss)
+                if limited:
+                    choked.append(location)
+
+            flow = mass_flow / rho
+            stages = list(component_losses(flow))
+            for index in reversed(range(len(stages))):
+                row, bore, loss = stages[index]
+                downstream = pressure if rows else pressure_outlet_pa
+                component = path_components[index]
+                name = row["Component"]
+                outlet_id = component_bore(component, "outlet")
+                inlet_id = component_bore(component, "inlet")
+                if outlet_id is not None and outlet_id != bore:
+                    passage(outlet_id, 0, f"{name} outlet")
+                if bore is None:
+                    pressure, limited = _gas_valve_inlet(pressure, math.sqrt(mean_pressure * loss), gamma)
+                    if limited:
+                        choked.append(name)
+                else:
+                    passage(bore, loss, name)
+                if inlet_id is not None and inlet_id != bore:
+                    passage(inlet_id, 0, f"{name} inlet")
+                if index > 0:
+                    from_id, to_id = interfaces[index - 1]
+                    if from_id is not None and to_id is not None and from_id != to_id:
+                        passage(min(from_id, to_id), interface_loss(flow, from_id, to_id), f"entry to {name}")
+                rows.append({**row, "ΔP (Pa)": max(0.0, pressure - downstream)})
+            return pressure, rows[::-1], outlet_static, choked
+
+        max_mass = pressure_inlet_pa * outlet_area / (math.sqrt(math.e) * thermal_speed)
+
+        def pressure_residual(fraction):
+            if fraction == 0:
+                return -pressure_drop_pa
+            return march(fraction * max_mass)[0] - pressure_inlet_pa
+
+        # A critical discharge at the inlet pressure bounds even a zero-length path.
+        mass_flow = max_mass * brentq(pressure_residual, 0, 1.000001, xtol=1e-14)
+        calculated_inlet, breakdown, outlet_static, choked = march(mass_flow)
+        total = calculated_inlet - pressure_outlet_pa
+        if abs(calculated_inlet - pressure_inlet_pa) > max(1e-6, pressure_drop_pa * 1e-6):
+            raise ValueError("Unable to converge to pressure balance. Check gas inputs and flow-regime correlations.")
+
+        warnings = []
+        if choked:
+            warnings.append("Choked gas flow predicted at " + ", ".join(dict.fromkeys(reversed(choked))) + ".")
+        if has_valve:
+            warnings.append("Gas valves are approximated as equivalent nozzles using Cv/Kv. Manufacturer gas-sizing data are needed for valve-specific choking limits.")
+        for component, row in zip(path_components, breakdown):
+            warnings.extend(bend_range_warnings(component, row["Re"]))
+
+        flow = mass_flow * gas_rt / pressure_inlet_pa
+        return {
+            "flow_m3_s": flow, "flow_l_min": flow * 60_000, "total_loss_pa": total,
+            "mass_flow_kg_s": mass_flow,
+            "outlet_flow_l_min": mass_flow * gas_rt / outlet_static * 60_000,
+            "outlet_static_pressure_pa": outlet_static,
+            "density_kg_m3": rho, "viscosity_pa_s": mu, "breakdown": breakdown, "warnings": warnings,
+        }
 
     # At zero flow, losses are zero. Do not evaluate the hydraulic helpers at
     # zero: their laminar friction factors contain 64 / Re.
