@@ -32,6 +32,11 @@ RESULT_FIELDS = {
     "density_kg_m3": "Density (kg/m³)",
     "viscosity_pa_s": "Dynamic viscosity (Pa·s)",
 }
+GAS_RESULT_FIELDS = {
+    "mass_flow_kg_s": "Mass flow (kg/s)",
+    "outlet_flow_l_min": "Actual flow at outlet bore (L/min)",
+    "outlet_static_pressure_pa": "Outlet bore static pressure (Pa)",
+}
 
 
 def spreadsheet_cell(value):
@@ -81,7 +86,8 @@ def write_simulation_csv(simulation):
     ))
     if result is not None:
         section("Results", ["Metric", "Value"], (
-            (label, result[field]) for field, label in RESULT_FIELDS.items()
+            (label, result[field]) for field, label in (RESULT_FIELDS | GAS_RESULT_FIELDS).items()
+            if field in result
         ))
         section("Pressure-loss breakdown", BREAKDOWN_COLUMNS, (
             (row[column] for column in BREAKDOWN_COLUMNS) for row in result["breakdown"]
@@ -139,6 +145,9 @@ def read_simulation_csv(contents):
         if metadata.get("Inputs checksum") == input_checksum(inputs):
             summary = dict(table("Results", ["Metric", "Value"]))
             result = {field: float(summary[label]) for field, label in RESULT_FIELDS.items()}
+            result.update({
+                field: float(summary[label]) for field, label in GAS_RESULT_FIELDS.items() if label in summary
+            })
             result["breakdown"] = [
                 dict(zip(BREAKDOWN_COLUMNS, (name, kind, float(loss), float(reynolds))))
                 for name, kind, loss, reynolds in table("Pressure-loss breakdown", BREAKDOWN_COLUMNS)
