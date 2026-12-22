@@ -77,7 +77,7 @@ def check_fluid_phase(
         return None, str(error)
 
 
-def _gas_passage_inlet(total_pressure, critical_pressure, resistance):
+def _gas_passage_inlet(total_pressure, critical_pressure, resistance): # total_pressure is p_total for downstream, critical_pressure is p_static, resistance is 2 p*² ln(p1/p2) = 2 p*² ln(p_static / p_static + Δp)
     """March upstream using p_total = p_static × exp(velocity² / (2 R T))."""
     critical_total = critical_pressure * math.sqrt(math.e)
     choked = total_pressure < critical_total
@@ -427,9 +427,9 @@ def solve_detailed_flow(
             raise ValueError("Gas valve sizing requires a heat capacity ratio greater than one.")
 
         def march(mass_flow):
-            outlet_critical = mass_flow * thermal_speed / outlet_area
-            outlet_static = max(pressure_outlet_pa, outlet_critical)
-            pressure = outlet_static * math.exp(0.5 * (outlet_critical / outlet_static)**2)
+            outlet_critical = mass_flow * thermal_speed / outlet_area # the minimum static pressure the final bore can have
+            outlet_static = max(pressure_outlet_pa, outlet_critical)  # takes the higher of the receiving pressure and that critical pressure
+            pressure = outlet_static * math.exp(0.5 * (outlet_critical / outlet_static)**2) #converts the bore’s static pressure to the isothermal total pressure.
             rows = []
             choked = ["discharge"] if outlet_static > pressure_outlet_pa else []
 

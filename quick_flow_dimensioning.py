@@ -25,25 +25,30 @@ detailed_flow = importlib.reload(detailed_flow)
 #PROJECT_PATH = BASE_DIR / "Process_Parameters"
 
 
-
 st.set_page_config(page_title="Detailed Fluid Path Calculator", layout="wide")
 st.title("🌊 Detailed Fluid Path Calculator")
-st.write("Solve flow rate from tube friction and a selectable restriction on each tube section.")
+st.write("Estimate flow rate from tube friction and a selectable restriction on each tube section.")
 
 with st.expander("How to use this app", expanded=False):
     st.markdown(
         """
-1. Set inlet/outlet pressure, temperature, and either a pure fluid or a two-component mixture. For a mixture, choose mole, mass, or liquid volume fractions. Enter component 1's fraction from 0 to 1; component 2 supplies the remainder. Liquid volume fractions refer to pure liquids before mixing, at the selected temperature and mean pressure; their volumes need not remain additive after mixing. For gases, use mole or mass fractions.
-2. Build the flow path in the table from top to bottom. One row is one component.
-3. Select the component type first, then fill only the fields that are not marked `—`.
-4. The Name field is optional. You can also name each component for later tracking, or it will be named automatically with type and number.
-5. Use **Move** `↑` or `↓` to change the component order. 
-6. Use the **+** button to add a new row at the bottom, or click the whole role and click "trash bin" at the top right of the table to delete a row.
-7. Click **Calculate flow** to see total flow, fluid properties, and pressure loss by component.
+1. Set inlet/outlet absolute pressure, temperature, and either a pure fluid or a two-component mixture. 
+2. For a mixture, choose mole, mass, or liquid volume fractions. Enter component 1's fraction from 0 to 1; component 2 supplies the remainder. Liquid volume fractions refer to pure liquids before mixing, at the selected temperature and mean pressure; their volumes need not remain additive after mixing. For gases, use mole or mass fractions.
+3. The Fluid phase check table shows the detected phase at inlet, mean, and outlet pressures directly. Warnings appear for any solid, mixed, or unknown phases. Gas flow is only valid when gas is detected at all three pressures.
+4. Build the flow path in the table from top to bottom. One row is one component.
+5. Select the component type in the third column "Type" first, then fill only the fields that are not marked `—`.
+6. The second column "Name" field is optional. You can also name each component for later tracking, or it will be named automatically with type and number.
+7. Use **Move** `↑` or `↓` to change the component order. 
+8. Use the **+** button in the end row to add a new row at the bottom, or click the whole row at the left button and then click "trash bin" at the top right of the table to delete a row.
+9. Click **Calculate flow** to see total flow, fluid properties, and also pressure loss by component.
 
-    **Path rule:** Fittings and valves may connect directly in series. For a fitting-to-fitting interface, the calculation uses the previous component's outlet ID and the next component's inlet ID. A final fitting may discharge directly to the outlet.
 
-**Outlet pressure:** Enter the absolute pressure in the large receiving volume after discharge. The final row includes discharge to this volume. A final valve requires its **Restrictor outlet ID (mm)**.
+
+**Path rule:** Fittings and valves may connect directly in series. For a fitting-to-fitting interface, the calculation uses the previous component's outlet ID and the next component's inlet ID. A final fitting may discharge directly to the outlet.
+
+**Outlet pressure:** is assumed to be the absolute pressure in the space the liquid flows into. It might be the open atmosphere or a pressurized vessel, take care to specify the correct absolute pressure. 
+
+**Final row requirements:** it needs outlet diameter to calculate opening’s area, the exit velocity and check whether the discharge can choke. A final valve requires its **Restrictor outlet ID (mm)**.
 
 **Bend-data limits:** The tabulated bend coefficients cover r/D = 2.26–11.71 and Re = 10–100000. Outside these ranges, the nearest endpoint is used and a warning is displayed. Geometry warnings appear before calculation; Reynolds-number warnings use the final solved flow. Calculation remains available. These limits apply to the bend coefficient, not to the dimensions used for tube friction.
 
