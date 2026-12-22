@@ -41,6 +41,7 @@ with st.expander("How to use this app", expanded=False):
 7. Use **Move** `↑` or `↓` to change the component order. 
 8. Use the **+** button in the end row to add a new row at the bottom, or click the whole row at the left button and then click "trash bin" at the top right of the table to delete a row.
 9. Click **Calculate flow** to see total flow, fluid properties, and also pressure loss by component.
+10. Click **Save simulation** to download a CSV or JSON file of the current inputs and results. You can later reload this file to restore the same inputs and results by clicking **Upload**.
 
 
 
