@@ -13,6 +13,7 @@ from thermo import Mixture
 
 import detailed_flow
 import general_function as process_functions
+from flow_schematic import draw_flow_path
 from simulation_csv import GAS_RESULT_FIELDS, PATH_COLUMNS, PHASE_COLUMNS, RESULT_FIELDS, read_simulation_csv, write_simulation_csv
 
 # Streamlit retains imported modules between reruns; reload this local solver
@@ -478,7 +479,7 @@ path = st.data_editor(
         "Move": st.column_config.SelectboxColumn(options=["", "↑", "↓"], width="small"),
     },
 )
-st.caption("Use Move ↑ or ↓ to reorder a row. Fields not used by the selected component type reset to —.")
+st.caption("Use Move ↑ or ↓ to reorder a row.  Fields with — are not used by the selected component.")
 st.caption(
     "Each adjacent diameter change is counted once and included in the downstream component's loss. "
     "Enter optional valve inlet/outlet IDs to include transitions at those valve ports; "
@@ -487,12 +488,17 @@ st.caption(
 st.caption(
     "Fitting friction and LBarb bend loss use the average of inlet and outlet IDs. "
     "No additional internal diameter-change loss is assumed. "
-    "Every path discharges into a large receiving volume. Discharge loss is added once to the final row, "
+    "Every path is assumed to discharge into a large receiving volume oropen space. Discharge loss is added once to the final row, "
     "using its outlet velocity. A final valve requires an outlet ID."
 )
 
 path_inputs = path[PATH_COLUMNS].astype(object)
 inputs["path"] = path_inputs.where(path_inputs.notna(), None).to_dict(orient="records")
+if inputs["path"]:
+    st.subheader("Flow path schematic")
+    schematic = draw_flow_path(inputs["path"], p_inlet_bar, p_outlet_bar)
+    st.pyplot(schematic, width=round(schematic.get_figwidth() * 100))
+
 saved_run = st.session_state.get("solved_simulation")
 result = phase = None
 if saved_run is not None:

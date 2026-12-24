@@ -45,6 +45,8 @@ Use the built-in table controls to add or delete rows. Use the **Move** column t
 
 If an edit batch includes deletions and moves, deleted rows are removed first. Move requests then act on the surviving rows in original row-number order, using each row's current neighbor. New rows are appended afterward, and the displayed order is renumbered. Edits remain attached to their original component throughout.
 
+The flow path schematic below the editor updates as you add, remove, or reorder components. The symbols and arrows show the path from the inlet to the receiving volume, and long paths wrap onto additional rows.
+
 Fields that do not apply to the selected component type are automatically shown as `—` and are ignored by the calculation. All lengths and diameters in the table are in **mm**.
 
 | Component type | Required inputs |
