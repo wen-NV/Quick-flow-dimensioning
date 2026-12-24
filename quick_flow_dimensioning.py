@@ -13,7 +13,7 @@ from thermo import Mixture
 
 import detailed_flow
 import general_function as process_functions
-from flow_schematic import draw_flow_path
+from flow_schematic import draw_flow_path, flow_path_html
 from simulation_csv import GAS_RESULT_FIELDS, PATH_COLUMNS, PHASE_COLUMNS, RESULT_FIELDS, read_simulation_csv, write_simulation_csv
 
 # Streamlit retains imported modules between reruns; reload this local solver
@@ -497,7 +497,7 @@ inputs["path"] = path_inputs.where(path_inputs.notna(), None).to_dict(orient="re
 if inputs["path"]:
     st.subheader("Flow path schematic")
     schematic = draw_flow_path(inputs["path"], p_inlet_bar, p_outlet_bar)
-    st.pyplot(schematic, width=round(schematic.get_figwidth() * 100))
+    st.html(flow_path_html(schematic))
 
 saved_run = st.session_state.get("solved_simulation")
 result = phase = None

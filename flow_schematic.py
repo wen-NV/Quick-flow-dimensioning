@@ -1,6 +1,7 @@
 """Draw the ordered path as a process schematic."""
 
-import math
+from base64 import b64encode
+from io import BytesIO
 
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
@@ -47,7 +48,7 @@ def fit_label(text, width):
 
 
 def draw_flow_path(path, inlet_bar, outlet_bar):
-    """Render the editor rows in flow order, wrapping long paths across rows."""
+    """Render the editor rows in one continuous left-to-right line."""
     nodes = [("Inlet", f"{inlet_bar:g} bar(a)", None)]
     for index, row in enumerate(path, 1):
         kind = row["Type"]
@@ -58,48 +59,51 @@ def draw_flow_path(path, inlet_bar, outlet_bar):
         nodes.append((name or f"{kind} {index}", detail, "Valve" if kind in {"Valve Cv", "Valve Kv"} else kind))
     nodes.append(("Receiving volume", f"{outlet_bar:g} bar(a)", None))
 
-    columns = min(5, len(nodes))
-    rows = math.ceil(len(nodes) / columns)
-    figure = Figure(figsize=(1.68 * columns, 1.33 * rows), facecolor="#f5f8fc")
+    figure = Figure(figsize=(1.68 * len(nodes), 1.33), facecolor="#f5f8fc")
     ax = figure.add_axes((0, 0, 1, 1))
-    ax.set_xlim(-1.12, (columns - 1) * 2.2 + 1.12)
-    ax.set_ylim(-1.45 * (rows - 1) - 0.86, 0.52)
+    ax.set_xlim(-1.12, (len(nodes) - 1) * 2.2 + 1.12)
+    ax.set_ylim(-0.86, 0.52)
     ax.axis("off")
 
     pipe_color = "#365371"
     symbol_color = "#087674"
-    positions = []
-    for index in range(len(nodes)):
-        row, column = divmod(index, columns)
-        direction = 1 if row % 2 == 0 else -1
-        x = (column if direction == 1 else columns - 1 - column) * 2.2
-        positions.append((x, -1.45 * row, direction))
-
-    for (x, y, direction), (next_x, next_y, next_direction) in zip(positions, positions[1:]):
-        start = x + 0.42 * direction
-        end = next_x - 0.42 * next_direction
-        if y != next_y:
-            corner = x + 0.94 * direction
-            ax.plot([start, corner, corner], [y, y, next_y], color=pipe_color, lw=1.6)
-            start = corner
-        ax.annotate("", xy=(end, next_y), xytext=(start, next_y),
+    positions = [index * 2.2 for index in range(len(nodes))]
+    for x, next_x in zip(positions, positions[1:]):
+        ax.annotate("", xy=(next_x - 0.42, 0), xytext=(x + 0.42, 0),
                     arrowprops={"arrowstyle": "-|>", "color": pipe_color, "lw": 1.6,
                                 "shrinkA": 0, "shrinkB": 0})
 
-    for (name, detail, symbol), (x, y, direction) in zip(nodes, positions):
+    for (name, detail, symbol), x in zip(nodes, positions):
         if symbol is None:
-            ax.plot([x - 0.42, x + 0.42], [y, y], color=symbol_color, lw=1.8)
-            ax.add_patch(Circle((x, y), 0.14, facecolor=figure.get_facecolor(),
+            ax.plot([x - 0.42, x + 0.42], [0, 0], color=symbol_color, lw=1.8)
+            ax.add_patch(Circle((x, 0), 0.14, facecolor=figure.get_facecolor(),
                                 edgecolor=symbol_color, lw=1.8, zorder=3))
         else:
             for line in SYMBOL_PATHS.get(symbol, SYMBOL_PATHS["Straight tube"]):
                 dx, dy = zip(*line)
-                ax.plot([x + direction * offset for offset in dx], [y + offset for offset in dy],
+                ax.plot([x + offset for offset in dx], dy,
                         color=symbol_color, lw=1.8, solid_capstyle="round")
-        ax.text(x, y - 0.33, fit_label(name, width=21), ha="center",
+        ax.text(x, -0.33, fit_label(name, width=21), ha="center",
                 va="top", fontsize=9, weight="bold", color="#152d46", parse_math=False)
         if detail:
-            ax.text(x, y - 0.59, fit_label(detail, width=25), ha="center",
+            ax.text(x, -0.59, fit_label(detail, width=25), ha="center",
                     va="top", fontsize=8, color="#365371", parse_math=False)
 
     return figure
+
+
+def flow_path_html(figure):
+    """Scale the schematic to the available width with room for readable labels."""
+    width = round(figure.get_figwidth() * 100)
+    minimum_width = round(width * 2 / 3)
+    with BytesIO() as buffer:
+        figure.savefig(buffer, format="png", dpi=150)
+        encoded_image = b64encode(buffer.getvalue()).decode("ascii")
+    return f"""
+        <div role="region" aria-label="Flow path schematic" tabindex="0"
+             style="width: 100%; overflow-x: auto;">
+            <img src="data:image/png;base64,{encoded_image}" alt="Flow path from inlet to receiving volume"
+                 style="display: block; width: clamp({minimum_width}px, 100%, {width}px);
+                        max-width: none; height: auto; border-radius: 0.5rem;">
+        </div>
+    """
